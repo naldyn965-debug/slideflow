@@ -1,7 +1,8 @@
-// New text boxes (Phase 3.2.7-A) and new shapes (Phase 3.2.7-B). A text box or shape made in the preview is a RECORD in the temporary edit-state (js/model/edit-state.js: id, frame in EMU, one { text, rtl } per paragraph). The record is the
+// New text boxes (Phase 3.2.7-A), new shapes (Phase 3.2.7-B) and new icons (Phase 3.2.7-C). A text box or shape made in the preview is a RECORD in the temporary edit-state (js/model/edit-state.js: id, frame in EMU, one { text, rtl } per paragraph). The record is the
 // box's "file": every time the slide's scene is built, the record is turned into a DETACHED <p:sp> element of the slide's own document (created here, never attached to the tree) and walked like any
 // other shape, so selection, move, resize, style, rendering and text resolution see an ordinary text shape. The PPTX XML is never touched: the parsed document, the zip and the original shapes stay as
 // they were; nothing is saved or exported.
+import { iconPathSpec } from './icons.js'; // (pure: no page, no storage, imports nothing)
 export const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
 export const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 
@@ -24,7 +25,9 @@ export function defaultFrame(slideW, slideH, n) {
 /** The kinds of element the preview can make: a text box and the five shapes of Phase 3.2.7-B (a line and an arrow are connectors). */
 export const SHAPE_KINDS = ['rect', 'roundRect', 'ellipse', 'line', 'arrow'];
 export const ADDED_KINDS = ['textbox', ...SHAPE_KINDS];
-export const KIND_LABEL = { textbox: 'TextBox', rect: 'Rectangle', roundRect: 'Rounded Rectangle', ellipse: 'Oval', line: 'Straight Connector', arrow: 'Straight Arrow Connector' };
+/** Phase 3.2.7-C: an icon of the Element Library is one more kind of new element, made by addIcon() (its record also holds the icon's path), not by addElement(kind). */
+export const ICON_KIND = 'icon';
+export const KIND_LABEL = { textbox: 'TextBox', rect: 'Rectangle', roundRect: 'Rounded Rectangle', ellipse: 'Oval', line: 'Straight Connector', arrow: 'Straight Arrow Connector', icon: 'Icon' };
 export const isLineKind = (k) => k === 'line' || k === 'arrow';
 /** The frame of a new shape in EMU: a closed shape is 25% of the slide wide and 20% high, centred; a line or an arrow is 30% of the slide wide and flat (no height), at mid height. Each further element on the slide is offset a little down and right. */
 export function shapeFrame(kind, slideW, slideH, n) {
@@ -65,8 +68,33 @@ export function shapeElement(doc, rec) {
   pr.append(ln); sp.append(nv, pr);
   return sp;
 }
-/** The detached element of any record (text box or shape). */
-export const addedElement = (doc, rec) => (rec.kind && rec.kind !== 'textbox' ? shapeElement(doc, rec) : textBoxElement(doc, rec));
+/**
+ * A detached <p:sp> for an icon record ({ xmlId, name, label, vb, d, x, y, w, h }), created in `doc` and attached nowhere: a shape with a custom geometry (<a:custGeom>) made from the icon's path, filled with the
+ * deck's accent 1 (a theme colour, so it follows the deck) and without an outline. It is an ordinary shape: the fill is its colour, the frame scales the path, and the label is its alternative text.
+ */
+export function iconElement(doc, rec) {
+  const spec = iconPathSpec(rec); const sp = mk(doc, 'p:sp', {}, NS_P);
+  const nv = mk(doc, 'p:nvSpPr', {}, NS_P); nv.append(mk(doc, 'p:cNvPr', { id: rec.xmlId, name: rec.name, descr: rec.label }, NS_P), mk(doc, 'p:cNvSpPr', {}, NS_P), mk(doc, 'p:nvPr', {}, NS_P));
+  const pr = mk(doc, 'p:spPr', {}, NS_P); const xf = mk(doc, 'a:xfrm'); xf.append(mk(doc, 'a:off', { x: rec.x, y: rec.y }), mk(doc, 'a:ext', { cx: rec.w, cy: rec.h }));
+  const cg = mk(doc, 'a:custGeom'); cg.append(mk(doc, 'a:avLst'), mk(doc, 'a:gdLst'), mk(doc, 'a:ahLst'), mk(doc, 'a:cxnLst'), mk(doc, 'a:rect', { l: 'l', t: 't', r: 'r', b: 'b' }));
+  const pl = mk(doc, 'a:pathLst'); const pt = (x, y) => mk(doc, 'a:pt', { x, y });
+  for (const cmds of spec.paths) { // (one <a:path> per part: see parsePathGroups)
+    const path = mk(doc, 'a:path', { w: spec.w, h: spec.h });
+    for (const [c, ...a] of cmds) {
+      if (c === 'Z') { path.append(mk(doc, 'a:close')); continue; }
+      const el = mk(doc, { M: 'a:moveTo', L: 'a:lnTo', C: 'a:cubicBezTo', Q: 'a:quadBezTo' }[c]);
+      for (let i = 0; i < a.length; i += 2) el.append(pt(a[i], a[i + 1]));
+      path.append(el);
+    }
+    pl.append(path);
+  }
+  cg.append(pl);
+  const ln = mk(doc, 'a:ln'); ln.append(mk(doc, 'a:noFill'));
+  pr.append(xf, cg, scheme(doc, 'accent1'), ln); sp.append(nv, pr);
+  return sp;
+}
+/** The detached element of any record (text box, shape or icon). */
+export const addedElement = (doc, rec) => (rec.kind === ICON_KIND ? iconElement(doc, rec) : rec.kind && rec.kind !== 'textbox' ? shapeElement(doc, rec) : textBoxElement(doc, rec));
 
 /** A detached <p:spTree> holding the boxes of `recs`, for the scene walker (never attached to a document). */
 export function textBoxTree(doc, recs) { const tree = mk(doc, 'p:spTree', {}, NS_P); for (const r of recs) tree.append(addedElement(doc, r)); return tree; }

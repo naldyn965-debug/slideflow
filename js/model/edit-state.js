@@ -52,7 +52,8 @@
 // A parent whose scale is zero (a collapsed group) has no inverse: such a move is refused ('singular') and the element stays where the file has it.
 import { localMatrix, mul } from './scene.js';
 import { MIN_PT, FLAT_PT, MAX_TIMES, SAME_PT } from './resize-limits.js';
-import { paraRtl, isBlankText, defaultFrame, shapeFrame, ADDED_KINDS, KIND_LABEL } from './textbox.js';
+import { paraRtl, isBlankText, defaultFrame, shapeFrame, ADDED_KINDS, ICON_KIND, KIND_LABEL } from './textbox.js';
+import { validateIcon, iconFrame } from './icons.js';
 
 const E = 12700;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -82,7 +83,7 @@ export function toLocalDelta(e, dxPt, dyPt) {
 const copy = (r) => ({ ...r, slideDelta: { ...r.slideDelta }, localDelta: { ...r.localDelta }, origin: { ...r.origin }, position: { ...r.position } });
 const copyRz = (r) => ({ ...r, slideFrame: { ...r.slideFrame }, scale: { ...r.scale }, origin: { ...r.origin }, extent: { ...r.extent }, localShift: { ...r.localShift }, position: { ...r.position } });
 const EPS = 1e-6; // points: float noise of a size that went through the pointer and back
-const copyAdded = (r) => ({ ...r, ...(r.paras ? { paras: r.paras.map((p) => ({ ...p })) } : {}) });
+const copyAdded = (r) => ({ ...r, ...(r.paras ? { paras: r.paras.map((p) => ({ ...p })) } : {}), ...(r.vb ? { vb: [...r.vb] } : {}) });
 const copyTx = (r) => ({ ...r, paras: r.paras.map((p) => ({ ...p, runs: p.runs.map((x) => ({ ...x })), ...(p.fill ? { fill: { ...p.fill } } : {}) })) });
 /** The text of an element with a text record applied: new paragraph / run objects, `e.text` itself is never written. Without a record it IS `e.text`. */
 function textWithRecord(e, rec) {
@@ -208,6 +209,16 @@ export function createEditState() {
   const styles = new Map(); // element id -> style record (Phase 3.2.6-A)
   const added = new Map(); // element id -> record of a new text box (Phase 3.2.7-A) or shape (3.2.7-B): { id, part, xmlId, kind, name, x, y, w, h (EMU), paras: [{ text, rtl }] (text boxes only) }; the element's own content, see js/model/textbox.js
   let version = 0; // counts every change of the content, so "nothing was written" is checkable
+  /** The record of a new element on the slide of `scene` (shared by addElement and addIcon): a free xml id above every id of the slide and of the elements made on it, the frame from `frameOf(n)` (n = how many were made on this slide), and the fields from `extra(xmlId)` ({ name, ... }). */
+  const makeAdded = (scene, kind, frameOf, extra) => {
+    if (!scene || !scene.byId || !scene.part || !(scene.width > 0) || !(scene.height > 0)) return { ok: false, reason: 'no-slide' };
+    const used = [...scene.byId.keys()].map((k) => Number(String(k).split('#').pop())).filter(Number.isFinite); // (every element the scene walked, those made earlier included)
+    const mine = [...added.values()].filter((r) => r.part === scene.part);
+    const xmlId = Math.max(1, ...used, ...mine.map((r) => Number(r.xmlId))) + 1;
+    const rec = { id: `${scene.part}#${xmlId}`, part: scene.part, xmlId, kind, ...extra(xmlId), ...frameOf(mine.length) };
+    added.set(rec.id, rec); version++;
+    return { ok: true, id: rec.id, box: copyAdded(rec) };
+  };
 
   return {
     /**
@@ -399,16 +410,18 @@ export function createEditState() {
     /** Make a new element on the slide of `scene`: an empty text box ('textbox') or a shape ('rect', 'roundRect', 'ellipse', 'line', 'arrow', Phase 3.2.7-B): { ok: true, id, box } with the record's copy. The xml id is above every id of the slide and of the elements already made on it. */
     addElement(scene, kind = 'textbox') {
       if (!ADDED_KINDS.includes(kind)) return { ok: false, reason: 'bad-kind' };
-      if (!scene || !scene.byId || !scene.part || !(scene.width > 0) || !(scene.height > 0)) return { ok: false, reason: 'no-slide' };
-      const used = [...scene.byId.keys()].map((k) => Number(String(k).split('#').pop())).filter(Number.isFinite); // (every element the scene walked, those made earlier included)
-      const mine = [...added.values()].filter((r) => r.part === scene.part);
-      const xmlId = Math.max(1, ...used, ...mine.map((r) => Number(r.xmlId))) + 1;
-      const f = kind === 'textbox' ? defaultFrame(scene.width, scene.height, mine.length) : shapeFrame(kind, scene.width, scene.height, mine.length);
-      const rec = { id: `${scene.part}#${xmlId}`, part: scene.part, xmlId, kind, name: `${KIND_LABEL[kind]} ${xmlId - 1}`, ...f, ...(kind === 'textbox' ? { paras: [{ text: '', rtl: false }] } : {}) };
-      added.set(rec.id, rec); version++;
-      return { ok: true, id: rec.id, box: copyAdded(rec) };
+      return makeAdded(scene, kind, (n) => (kind === 'textbox' ? defaultFrame(scene.width, scene.height, n) : shapeFrame(kind, scene.width, scene.height, n)), (xmlId) => ({ name: `${KIND_LABEL[kind]} ${xmlId - 1}`, ...(kind === 'textbox' ? { paras: [{ text: '', rtl: false }] } : {}) }));
     },
     addTextBox(scene) { return this.addElement(scene, 'textbox'); },
+    /**
+     * Make an icon of the Element Library on the slide of `scene` (Phase 3.2.7-C): `icon` = { id, label, vb: [w, h], d } (an SVG path in a view box, see validateIcon). The record keeps the path, so it is
+     * the icon's whole "file": js/model/textbox.js turns it into a shape with a custom geometry, which is moved, resized and recoloured like any shape. Returns { ok: true, id, box } or { ok: false, reason }
+     * ('bad-icon' for anything validateIcon refuses, 'no-slide').
+     */
+    addIcon(scene, icon) {
+      const v = validateIcon(icon); if (!v) return { ok: false, reason: 'bad-icon' };
+      return makeAdded(scene, ICON_KIND, (n) => iconFrame(v.vb, scene.width, scene.height, n), (xmlId) => ({ name: `${v.label} ${xmlId - 1}`, icon: v.id, label: v.label, vb: v.vb, d: v.d }));
+    },
     /** A text box made in the preview (not a shape): the ones with text of their own. */
     /** What typing into an EMPTY new text box looks like: the default run of its first paragraph with the style record applied ({ hex, font, rtl, sz, b, i }), or null. */
     addedLook(scene, id) {

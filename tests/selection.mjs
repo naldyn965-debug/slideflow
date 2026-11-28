@@ -513,7 +513,7 @@ const state = (pg) => pg.evaluate(() => {
   await openRendered(ui, 'Selection deck');
   let s = await state(ui);
   ok(s.count === 0 && /Nothing selected/.test(s.status), 'nothing is selected when the Rendered tab opens, and the status line says how to select', s);
-  ok(await ui.evaluate(() => ![...document.querySelectorAll('.rendered-host input, .rendered-host textarea, .rendered-host [contenteditable], .rendered-host button[type=submit]')].some((n) => !n.closest('.sf-style-bar')) && !document.querySelector('.sf-sel-status button')), 'no inputs, no edit or save controls outside the style bar (3.2.6-D: its controls are the only ones; the slide and the status line have none)');
+  ok(await ui.evaluate(() => ![...document.querySelectorAll('.rendered-host input, .rendered-host textarea, .rendered-host [contenteditable], .rendered-host button[type=submit]')].some((n) => !n.closest('.sf-style-bar, .sf-lib')) && !document.querySelector('.sf-sel-status button')), 'no inputs, no edit or save controls outside the style bar and the Element Library\'s picker (3.2.6-D / 3.2.7-C: the slide and the status line have none)');
 
   await ui.mouse.click(...(await at(ui, 450, 300)));
   s = await state(ui);
@@ -999,7 +999,7 @@ section('move preview in the real UI: mouse (Rendered tab)');
   ok(Math.max(Math.abs(b.out.l - b.node.l), Math.abs(b.out.r - b.node.r), Math.abs(b.out.t - b.node.t), Math.abs(b.out.b - b.node.b)) <= 1 && b.hs.every((p, i) => Math.abs(p[0] - a.hs[i][0] - 60 * sc) <= 0.8 && Math.abs(p[1] - a.hs[i][1] - 40 * sc) <= 0.8), 'the outline and all handles moved with it', b);
   ok(/Selected: Shape “front-rect” \(ppt\/slides\/slide1\.xml#3\)\. Moved in the preview by 60 pt, 40 pt \(not saved\)/.test(b.status), 'the status line reports the preview move in points and says it is not saved', b.status);
   ok(b.us === '' && b.count === 1 && b.scrollY === a.scrollY, 'no text selection was left switched off, one outline, the page did not scroll');
-  ok(await ui.evaluate(() => ![...document.querySelectorAll('.rendered-host input, .rendered-host textarea, .rendered-host [contenteditable], .rendered-host button[type=submit]')].some((n) => !n.closest('.sf-style-bar')) && !document.querySelector('.sf-sel-status button, .sf-frame button')), 'still no inputs, buttons or edit / save controls on the slide or in its status line (the style bar is the only place with controls)');
+  ok(await ui.evaluate(() => ![...document.querySelectorAll('.rendered-host input, .rendered-host textarea, .rendered-host [contenteditable], .rendered-host button[type=submit]')].some((n) => !n.closest('.sf-style-bar, .sf-lib')) && !document.querySelector('.sf-sel-status button, .sf-frame button')), 'still no inputs, buttons or edit / save controls on the slide or in its status line (the style bar and the library picker are the only places with controls)');
   // a tap on the moved element keeps it selected; the moved element is what is under the pointer now
   await ui.mouse.click(...(await at(ui, 510, 340)));
   ok((await mv()).name === 'front-rect' && (await mv()).moved === 1, 'clicking the moved element at its new place selects it (and does not undo the move)');
@@ -1364,7 +1364,7 @@ let geoRows = []; let geoRects0 = null; let geoSkipped = [];
   // the edit-state module is data only
   const code = readFileSync(path.join(ROOT, 'js/model/edit-state.js'), 'utf8').replace(/\/\/.*$/gm, '');
   ok(!/\b(document|window|localStorage|sessionStorage|indexedDB|fetch|XMLSerializer|DOMParser|setAttribute|innerHTML|JSZip)\b/.test(code), 'edit-state.js touches no DOM, storage, network, XML serializer or zip');
-  ok(!/\.(world|xfrm|el)\s*[-+*/]?=[^=]|\bdoc\b|\.ownerDocument|byId\.(set|delete|clear)/.test(code) && [...code.matchAll(/^import .* from '(.*)';$/gm)].map((m) => m[1]).join() === './scene.js,./resize-limits.js,./textbox.js' && !/\bimport\b|\bfetch\b|document|window/.test(readFileSync(path.join(ROOT, 'js/model/resize-limits.js'), 'utf8').replace(/\/\/.*$/gm, '')), 'edit-state.js never assigns to the Scene Model or an XML node, and imports nothing but the matrix helpers of scene.js, the constants of resize-limits.js and the pure helpers of textbox.js (the last two import nothing)');
+  ok(!/\.(world|xfrm|el)\s*[-+*/]?=[^=]|\bdoc\b|\.ownerDocument|byId\.(set|delete|clear)/.test(code) && [...code.matchAll(/^import .* from '(.*)';$/gm)].map((m) => m[1]).join() === './scene.js,./resize-limits.js,./textbox.js,./icons.js' && !/\bimport\b|\bfetch\b|document|window/.test(readFileSync(path.join(ROOT, 'js/model/resize-limits.js'), 'utf8').replace(/\/\/.*$/gm, '')) && !/\bimport\b|\bfetch\b|document|window/.test(readFileSync(path.join(ROOT, 'js/model/icons.js'), 'utf8').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')), 'edit-state.js never assigns to the Scene Model or an XML node, and imports nothing but the matrix helpers of scene.js, the constants of resize-limits.js, the pure helpers of textbox.js and of icons.js (resize-limits.js and icons.js import nothing; textbox.js only icons.js)');
   const sel = readFileSync(path.join(ROOT, 'js/render/selection.js'), 'utf8').replace(/\/\/.*$/gm, '');
   ok(!/\.xfrm\b|\.localDelta\b|\.position\.[xy]\b|\.origin\.[xy]\b/.test(sel), 'selection.js hands the offset to the edit-state and never computes or writes a local coordinate itself');
   const rd = readFileSync(path.join(ROOT, 'js/ui/rendered.js'), 'utf8').replace(/\/\/.*$/gm, '');
@@ -4349,7 +4349,7 @@ section('Phase 3.2.7-A: text box creation (Add text box -> edit -> style -> move
 
   { // static: the model of a new box is pure and attaches nothing anywhere
     const tb = readFileSync(path.join(ROOT, 'js/model/textbox.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''); const sc = readFileSync(path.join(ROOT, 'js/model/scene.js'), 'utf8').replace(/\/\/.*$/gm, ''); const es = readFileSync(path.join(ROOT, 'js/model/edit-state.js'), 'utf8').replace(/\/\/.*$/gm, '');
-    ok(!/\bimport\b|\bfetch\b|\bdocument\b|\bwindow\b|localStorage|indexedDB|XMLSerializer|\.appendChild\(|\.insertBefore\(/.test(tb) && /export function textBoxTree/.test(tb), 'textbox.js imports nothing, touches no page, storage or serializer, and attaches nothing to a document (it only builds a detached element)');
+    ok(!/\bimport\b|\bfetch\b|\bdocument\b|\bwindow\b|localStorage|indexedDB|XMLSerializer|\.appendChild\(|\.insertBefore\(/.test(tb.replace(/^import \{ iconPathSpec \} from '\.\/icons\.js';[ \t]*$/m, '')) && /^import \{ iconPathSpec \} from '\.\/icons\.js';[ \t]*$/m.test(tb) && /export function textBoxTree/.test(tb), 'textbox.js imports nothing but the pure icons.js (3.2.7-C), touches no page, storage or serializer, and attaches nothing to a document (it only builds a detached element)');
     ok((sc.match(/textBoxTree\(/g) || []).length === 1 && !/\.(append|appendChild|insertBefore|replaceChild)\([^)]*added/.test(sc) && !/textBoxElement|textBoxTree/.test(es), 'scene.js is the only place that turns a record into an element (once, walked, never inserted into the document); the edit-state never builds an element');
   }
 
@@ -4395,7 +4395,7 @@ section('Phase 3.2.7-B: shapes (rectangle, rounded rectangle, ellipse, line, arr
 
   // the action
   const btns = await ui.evaluate(() => [...document.querySelectorAll('.sf-add .btn')].map((b) => `${b.dataset.act}:${b.dataset.shape || ''}:${b.textContent}:${b.disabled}`));
-  ok(btns.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|remove-added::Remove:true', 'the Rendered tab has Add text box, Rectangle, Rounded rectangle, Ellipse, Line and Arrow buttons (all enabled once the slide is drawn) and a Remove button (disabled: nothing of the preview\'s own is selected)', btns);
+  ok(btns.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|open-library::Icons:false|remove-added::Remove:true', 'the Rendered tab has Add text box, Rectangle, Rounded rectangle, Ellipse, Line and Arrow buttons and the Icons button of the Element Library (3.2.7-C) (all enabled once the slide is drawn) and a Remove button (disabled: nothing of the preview\'s own is selected)', btns);
 
   // each shape: one more element, selected, no editor, the right kind, frame and look
   const made = {}; let prev = null;

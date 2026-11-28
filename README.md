@@ -130,3 +130,7 @@ tests/                fixtures, make_fixture*.py generators (Phases 1 to 2.5), m
 See `TESTING.md`. Short version: `npm i && npx playwright install chromium && npm test` (108 e2e checks, needs Chromium) and `npm run test:analysis` (206 browser-free checks of the analysis layer, 237 when the real FOOD deck is supplied; needs only `npm i`).
 
 The results recorded for Phase 2.5 Step 3 come from an authoring sandbox where the analysis suite ran through Chromium's DOMParser instead of jsdom. **Still pending**: a native jsdom run of `npm run test:analysis`, and the Firebase manual checklist in `TESTING.md`. Neither is claimed as passed.
+
+## Third-party material
+
+The Element Library (Phase 3.2.7-C, "Icons" in the Rendered tab) uses icons from **Font Awesome Free 7.3.1 (Solid)**, © Fonticons, Inc., https://fontawesome.com, licensed **CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/). The licence text is in `third_party/font-awesome/LICENSE.txt`; the attribution is shown in the library panel and in the header of `js/data/icon-library.js`. The icons were modified (a subset, path data only, overlapping contours cut into parts, a few glyphs moved inside their view box); `docs/PHASE-3.2.7C-ELEMENT-LIBRARY.md` describes the changes and how to regenerate the data (`tools/make_icon_library.py`, checked by `tools/check_icon_library.mjs`). No icon is fetched from a CDN.

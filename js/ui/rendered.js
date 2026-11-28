@@ -10,6 +10,7 @@ import { editStateOf } from '../model/edit-state.js';
 import { isBlankText } from '../model/textbox.js';
 import { loadStyles } from '../render/fonts.js';
 import { styleBar } from './style-bar.js';
+import { elementLibrary } from './element-library.js';
 import { errorState, friendly, spinner } from './states.js';
 
 const LEVEL = { native: 'Native', approximated: 'Approximated', opaque: 'Not drawn' };
@@ -33,11 +34,12 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const ADD = [['textbox', 'Add text box'], ['rect', 'Rectangle'], ['roundRect', 'Rounded rectangle'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
   const addBtns = ADD.map(([kind, label]) => h('button', { type: 'button', class: `btn ${kind === 'textbox' ? 'sf-add-tb' : 'sf-add-sh'}`, 'data-act': kind === 'textbox' ? 'add-textbox' : 'add-shape', 'data-shape': kind, disabled: true, onclick: () => addElement(kind) }, label));
   const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, onclick: () => removeSelected() }, 'Remove');
-  const addOff = (off) => { for (const b of addBtns) b.disabled = off; if (off) removeBtn.disabled = true; };
+  const lib = elementLibrary({ onInsert: (icon) => addIcon(icon) }); // Phase 3.2.7-C: the Element Library (a searchable panel of icons); its button sits in the row of the add buttons, its panel floats under that row
+  const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); if (off) removeBtn.disabled = true; };
   const bar = styleBar({ edits }); // Phase 3.2.6-D: the style controls of the selected element (they call the controller's style(); the slide's notes are refreshed after every change)
   const el = h('div', { class: 'preview rendered', 'data-rendered': 'true' },
     film,
-    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns), h('div', { class: 'sf-add sf-add-sub' }, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box or a shape to this slide; Remove deletes an element you added. Preview only: nothing is saved.')), bar.el, note, selNote),
+    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide; Remove deletes an element you added. Preview only: nothing is saved.')), bar.el, note, selNote),
     details);
 
   const mark = (i) => [...film.children].forEach((li, k) => { const b = li.firstChild; b.setAttribute('aria-current', String(k === i)); if (k === i && visible) b.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); });
@@ -64,7 +66,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     ].filter(Boolean);
   }
 
-  const kindOf = (e) => (e && e.added === 'textbox' ? 'Text box' : e ? KIND[e.kind] || e.kind : 'the element'); // Phase 3.2.7-A
+  const kindOf = (e) => (e && e.added === 'textbox' ? 'Text box' : e && e.added === 'icon' ? 'Icon' : e ? KIND[e.kind] || e.kind : 'the element'); // Phase 3.2.7-A (3.2.7-C: icons)
   const IDLE = 'Nothing selected. Click or tap an element to select it, then drag it to move it (preview only: nothing is edited or saved).';
   const pt = (n) => `${Math.round(n * 10) / 10}`;
   /** Status line. `mv` = the selected element's temporary preview offset in slide points (Phase 3.2.3-A), shown only while it is not zero; `rs` = its temporary resize preview (Phase 3.2.4-A), shown only while its size differs from the file's. */
@@ -140,6 +142,15 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     picked = { slide: i, id: r.id }; autoEdit = kind === 'textbox' ? r.id : null;
     draw(i); // the scene is built again with the new box in it
   }
+  /** Phase 3.2.7-C: make the chosen icon of the Element Library on the drawn slide and select it (it is an ordinary shape: the style bar recolours it, the handles resize it). */
+  function addIcon(icon) {
+    const i = index; const scene = scenes.get(i);
+    if (!visible || !handle || !scene || addBtns[0].disabled) return;
+    sel?.endEdit('api'); // a box being edited keeps its draft
+    const r = edits.addIcon(scene, icon); if (!r.ok) return;
+    picked = { slide: i, id: r.id }; autoEdit = null;
+    draw(i); // the scene is built again with the new icon in it
+  }
   // A press in the panel (the slide, the style bar, the button) is finished before a redraw caused by a new box's edit begins: that redraw would disable and unbind the controls under the pointer.
   let pressing = false; const afterPress = [];
   const onDown = () => { pressing = true; };
@@ -177,7 +188,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     /** The host selected slide i. Draws it when the tab is visible, otherwise on the next show(). */
     goto(i) { index = i; mark(i); if (visible) draw(i); },
     show() { visible = true; el.hidden = false; if (index < 0) index = current(); mark(index); draw(index); },
-    hide() { sel?.endEdit('hide'); visible = false; token++; },
-    dispose() { token++; afterPress.length = 0; el.removeEventListener('pointerdown', onDown, true); document.removeEventListener('pointerup', onUp, true); document.removeEventListener('pointercancel', onUp, true); ro?.disconnect(); bar.dispose(); sel?.dispose(); sel = null; handle?.dispose(); handle = null; scenes.clear(); edits.clear(); },
+    hide() { sel?.endEdit('hide'); lib.close(false); visible = false; token++; },
+    dispose() { token++; afterPress.length = 0; el.removeEventListener('pointerdown', onDown, true); document.removeEventListener('pointerup', onUp, true); document.removeEventListener('pointercancel', onUp, true); ro?.disconnect(); bar.dispose(); lib.dispose(); sel?.dispose(); sel = null; handle?.dispose(); handle = null; scenes.clear(); edits.clear(); },
   };
 }
