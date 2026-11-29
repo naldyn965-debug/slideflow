@@ -369,7 +369,7 @@ const at = async (pg, x, y) => { const b = await slideBox(pg); return [b.x + x *
 
   // the button and the closed panel
   const btns = await ui.evaluate(() => [...document.querySelectorAll('.sf-add .btn')].map((b) => `${b.dataset.act}:${b.textContent}:${b.disabled}`));
-  ok(btns.join('|') === 'add-textbox:Add text box:false|add-shape:Rectangle:false|add-shape:Rounded rectangle:false|add-shape:Ellipse:false|add-shape:Line:false|add-shape:Arrow:false|open-library:Icons:false|remove-added:Remove:true', 'the add row has the existing buttons and a new Icons button (enabled once the slide is drawn)', btns);
+  ok(btns.join('|') === 'add-textbox:Add text box:false|add-shape:Rectangle:false|add-shape:Rounded rectangle:false|add-shape:Ellipse:false|add-shape:Line:false|add-shape:Arrow:false|open-library:Icons:false|duplicate-added:Duplicate:true|remove-added:Remove:true', 'the add row has the existing buttons and a new Icons button (enabled once the slide is drawn)', btns);
   let L = await lib();
   ok(!L.open && !L.vis && L.expanded === 'false' && L.controls && L.tiles === 0, 'the panel is closed at first (hidden, aria-expanded false, aria-controls points at it) and has no icons yet');
   ok(!requests.some((u) => /icon-library\.js/.test(u)), 'the icon data has not been loaded: the app does not carry it until the panel opens', requests.filter((u) => /\/js\//.test(u)).length);

@@ -4395,7 +4395,7 @@ section('Phase 3.2.7-B: shapes (rectangle, rounded rectangle, ellipse, line, arr
 
   // the action
   const btns = await ui.evaluate(() => [...document.querySelectorAll('.sf-add .btn')].map((b) => `${b.dataset.act}:${b.dataset.shape || ''}:${b.textContent}:${b.disabled}`));
-  ok(btns.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|open-library::Icons:false|remove-added::Remove:true', 'the Rendered tab has Add text box, Rectangle, Rounded rectangle, Ellipse, Line and Arrow buttons and the Icons button of the Element Library (3.2.7-C) (all enabled once the slide is drawn) and a Remove button (disabled: nothing of the preview\'s own is selected)', btns);
+  ok(btns.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|open-library::Icons:false|duplicate-added::Duplicate:true|remove-added::Remove:true', 'the Rendered tab has Add text box, Rectangle, Rounded rectangle, Ellipse, Line and Arrow buttons and the Icons button of the Element Library (3.2.7-C) (all enabled once the slide is drawn) a Duplicate button (3.2.7-D) and a Remove button (disabled: nothing of the preview\'s own is selected)', btns);
 
   // each shape: one more element, selected, no editor, the right kind, frame and look
   const made = {}; let prev = null;

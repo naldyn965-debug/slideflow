@@ -33,13 +33,15 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   // Phase 3.2.7-A/B: what the preview can add to a slide (a text box and five shapes) and the button that removes an added element
   const ADD = [['textbox', 'Add text box'], ['rect', 'Rectangle'], ['roundRect', 'Rounded rectangle'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
   const addBtns = ADD.map(([kind, label]) => h('button', { type: 'button', class: `btn ${kind === 'textbox' ? 'sf-add-tb' : 'sf-add-sh'}`, 'data-act': kind === 'textbox' ? 'add-textbox' : 'add-shape', 'data-shape': kind, disabled: true, onclick: () => addElement(kind) }, label));
-  const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, onclick: () => removeSelected() }, 'Remove');
+  const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, title: 'Remove the selected element (Delete)', 'aria-keyshortcuts': 'Delete Backspace', onclick: () => removeSelected() }, 'Remove');
+  const dupBtn = h('button', { type: 'button', class: 'btn sf-add-dup', 'data-act': 'duplicate-added', disabled: true, title: 'Duplicate the selected element (Ctrl+D, or Cmd+D on a Mac)', 'aria-keyshortcuts': 'Control+D Meta+D', onclick: () => duplicateSelected() }, 'Duplicate'); // Phase 3.2.7-D
   const lib = elementLibrary({ onInsert: (icon) => addIcon(icon) }); // Phase 3.2.7-C: the Element Library (a searchable panel of icons); its button sits in the row of the add buttons, its panel floats under that row
-  const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); if (off) removeBtn.disabled = true; };
+  const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); if (off) { removeBtn.disabled = true; dupBtn.disabled = true; } };
+  const setActs = (id) => { const on = !!(id && edits.isAdded(id)); removeBtn.disabled = !on; dupBtn.disabled = !on; }; // Duplicate and Remove work on the elements made in the preview only
   const bar = styleBar({ edits }); // Phase 3.2.6-D: the style controls of the selected element (they call the controller's style(); the slide's notes are refreshed after every change)
   const el = h('div', { class: 'preview rendered', 'data-rendered': 'true' },
     film,
-    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide; Remove deletes an element you added. Preview only: nothing is saved.')), bar.el, note, selNote),
+    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies and Remove (Delete) deletes an element you added. Preview only: nothing is saved.')), bar.el, note, selNote),
     details);
 
   const mark = (i) => [...film.children].forEach((li, k) => { const b = li.firstChild; b.setAttribute('aria-current', String(k === i)); if (k === i && visible) b.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); });
@@ -108,7 +110,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       fit();
       if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => fit()); ro.observe(frame); }
       sel = attachSelection(handle, scene, {
-        onChange: (id) => { const prev = picked && picked.slide === i ? picked.id : null; if (prev && prev !== id) emptyLeft(i, prev); picked = id ? { slide: i, id } : null; removeBtn.disabled = !(id && edits.isAdded(id)); say(scene, id, id && sel ? sel.offset(id) : null, id && sel ? sel.size(id) : null); bar.sync(); },
+        onChange: (id) => { const prev = picked && picked.slide === i ? picked.id : null; if (prev && prev !== id) emptyLeft(i, prev); picked = id ? { slide: i, id } : null; setActs(id); say(scene, id, id && sel ? sel.offset(id) : null, id && sel ? sel.size(id) : null); bar.sync(); },
         onMove: (m) => { if (m.phase !== 'start') say(scene, m.id, m, sel ? sel.size(m.id) : null); }, // a completed move is committed to the temporary edit-state, which draws it again on every redraw of this slide
         onResize: (r) => { if (r.phase !== 'start') say(scene, r.id, sel ? sel.offset(r.id) : null, r); }, // a completed resize is committed to the temporary edit-state (3.2.4-B), which draws it again on every redraw of this slide
         onEdit: (m) => { // Phase 3.2.5-A / B: text edit mode (a draft kept in the temporary edit-state on every exit but Escape; nothing is saved)
@@ -121,7 +123,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       });
       bar.bind({ sel, scene, onApplied: () => { if (my === token) refresh(); } });
       if (!(picked && sel.select(picked.id))) { picked = null; say(scene, null); } // drawn again (tab shown again): the same element stays selected
-      refresh(); addOff(false); removeBtn.disabled = !(sel.id && edits.isAdded(sel.id));
+      refresh(); addOff(false); setActs(sel.id);
       if (pendingNote) { selNote.textContent = pendingNote; pendingNote = null; }
       if (autoEdit && sel.id === autoEdit) { const id = autoEdit; autoEdit = null; startEdit(my, sel, id, 0); } // a text box just made: its text is edited at once
     } catch (e) {
@@ -151,6 +153,41 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     picked = { slide: i, id: r.id }; autoEdit = null;
     draw(i); // the scene is built again with the new icon in it
   }
+  /** Phase 3.2.7-D: duplicate the selected element when it is one the preview added (a text box, a shape or an icon): the copy is made by edit-state, drawn at once and selected; the original stays as it is. */
+  function duplicateSelected() {
+    const id = sel && sel.id; const scene = scenes.get(index);
+    if (!id || !visible || !handle || !scene || addBtns[0].disabled) return;
+    if (!edits.isAdded(id)) return refuse('The elements of the file cannot be duplicated (only elements added in the preview can)');
+    const name = scene.byId.get(id)?.name; sel.endEdit('api');
+    const r = edits.duplicateAdded(scene, id);
+    if (!r.ok) return refuse(r.reason === 'empty-text-box' ? 'An empty text box cannot be duplicated' : 'This element could not be duplicated');
+    picked = { slide: index, id: r.id }; autoEdit = null; pendingNote = `Duplicated ${name ? `“${name}”` : 'the element'} as “${r.box.name}” (preview only: not saved).`;
+    draw(index); // the scene is built again with the copy in it; the copy is selected
+  }
+  /** A refused Duplicate / Remove: nothing changes, the status line says why. */
+  function refuse(why) {
+    const id = sel && sel.id; const scene = scenes.get(index); if (!id || !scene) return;
+    say(scene, id, sel.offset(id), sel.size(id)); selNote.textContent += `. ${why}.`;
+  }
+  /**
+   * Keyboard (Phase 3.2.7-D): Ctrl/Cmd+D duplicates and Delete / Backspace removes the selected element. It never acts while text is being edited, while the focus is in a field, the style bar or the library's panel (typing, the text editor), while a pointer is down (a drag), with other modifier keys, or for a key already handled; with nothing selected it does nothing and does not stop the browser's own use of the key.
+   */
+  function onKey(e) {
+    if (e.defaultPrevented || e.isComposing || !visible || !handle || pressing || !sel || !sel.id || sel.editing != null) return;
+    const host = el.closest('dialog, .modal'); if (!host || !el.isConnected || el.hidden) return;
+    const t = e.target;
+    if (t instanceof Element) {
+      if (t !== document.body && !host.contains(t)) return; // (another dialog or page area is in front)
+      if (t.closest('input, textarea, select, [contenteditable], .sf-lib, .sf-style-bar')) return; // fields keep their keys (the style bar and the library panel also stop keys themselves)
+    }
+    const dup = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ((e.key || '').toLowerCase() === 'd' || e.code === 'KeyD'); // (the code: a keyboard layout without a Latin D, such as Arabic, still duplicates)
+    const del = (e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    if (!dup && !del) return;
+    e.preventDefault(); // (Ctrl+D would add a bookmark, Backspace could go back)
+    if (dup) { if (!e.repeat) duplicateSelected(); return; } // (a key held down makes one copy)
+    if (edits.isAdded(sel.id)) removeSelected(); else if (!addBtns[0].disabled) refuse('The elements of the file cannot be removed (only elements added in the preview can)');
+  }
+  document.addEventListener('keydown', onKey);
   // A press in the panel (the slide, the style bar, the button) is finished before a redraw caused by a new box's edit begins: that redraw would disable and unbind the controls under the pointer.
   let pressing = false; const afterPress = [];
   const onDown = () => { pressing = true; };
@@ -189,6 +226,6 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     goto(i) { index = i; mark(i); if (visible) draw(i); },
     show() { visible = true; el.hidden = false; if (index < 0) index = current(); mark(index); draw(index); },
     hide() { sel?.endEdit('hide'); lib.close(false); visible = false; token++; },
-    dispose() { token++; afterPress.length = 0; el.removeEventListener('pointerdown', onDown, true); document.removeEventListener('pointerup', onUp, true); document.removeEventListener('pointercancel', onUp, true); ro?.disconnect(); bar.dispose(); lib.dispose(); sel?.dispose(); sel = null; handle?.dispose(); handle = null; scenes.clear(); edits.clear(); },
+    dispose() { token++; afterPress.length = 0; document.removeEventListener('keydown', onKey); el.removeEventListener('pointerdown', onDown, true); document.removeEventListener('pointerup', onUp, true); document.removeEventListener('pointercancel', onUp, true); ro?.disconnect(); bar.dispose(); lib.dispose(); sel?.dispose(); sel = null; handle?.dispose(); handle = null; scenes.clear(); edits.clear(); },
   };
 }

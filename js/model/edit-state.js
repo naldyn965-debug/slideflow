@@ -422,6 +422,28 @@ export function createEditState() {
       const v = validateIcon(icon); if (!v) return { ok: false, reason: 'bad-icon' };
       return makeAdded(scene, ICON_KIND, (n) => iconFrame(v.vb, scene.width, scene.height, n), (xmlId) => ({ name: `${v.label} ${xmlId - 1}`, icon: v.id, label: v.label, vb: v.vb, d: v.d }));
     },
+    /**
+     * Duplicate an element made in the preview (Phase 3.2.7-D): a text box, a shape or an icon. The copy is a NEW record made by the same code as every new element (makeAdded: a free xml id, a name `Label n`), with
+     * the original's own content (its text, or its icon path), the frame the original has NOW (its record frame with its committed move and resize applied: see frame()) moved down and to the right by 4% of the
+     * slide's shorter side (up and to the left instead when that would leave the slide), and a copy of its committed style (fill, outline, text style). The copy has no move or resize record of its own and the
+     * original is not touched. An element of the file is never duplicated, and neither is a text box with no text. Returns { ok: true, id, box, from, offset: { dx, dy } (EMU) } or { ok: false, reason }
+     * with NOTHING changed: 'not-added' (not an element made in the preview), 'wrong-slide' (`scene` is another slide than the element's), 'no-slide', 'empty-text-box'.
+     */
+    duplicateAdded(scene, id) {
+      const r = added.get(id); if (!r) return { ok: false, reason: 'not-added' };
+      if (!scene || !scene.part || !(scene.width > 0) || !(scene.height > 0)) return { ok: false, reason: 'no-slide' };
+      if (scene.part !== r.part) return { ok: false, reason: 'wrong-slide' };
+      if (r.kind === 'textbox' && isBlankText(r.paras.map((p) => p.text))) return { ok: false, reason: 'empty-text-box' };
+      const fr = this.frame(id); const w = fr && fr.w != null ? fr.w : r.w; const h = fr && fr.h != null ? fr.h : r.h; const x = fr ? fr.x : r.x; const y = fr ? fr.y : r.y;
+      const d = Math.max(1, Math.round(Math.min(scene.width, scene.height) * 0.04));
+      const dx = x + d + w <= scene.width ? d : -d; const dy = y + d + h <= scene.height ? d : -d;
+      const label = r.kind === ICON_KIND ? r.label : KIND_LABEL[r.kind];
+      const own = r.kind === 'textbox' ? { paras: r.paras.map((p) => ({ ...p })) } : r.kind === ICON_KIND ? { icon: r.icon, label: r.label, vb: [...r.vb], d: r.d } : {};
+      const m = makeAdded(scene, r.kind, () => ({ x: Math.round(x + dx), y: Math.round(y + dy), w: Math.round(w), h: Math.round(h) }), (xmlId) => ({ name: `${label} ${xmlId - 1}`, ...own }));
+      if (!m.ok) return m;
+      const st = styles.get(id); if (st) styles.set(m.id, { ...copySt(st), id: m.id });
+      return { ok: true, id: m.id, box: m.box, from: id, offset: { dx, dy } };
+    },
     /** A text box made in the preview (not a shape): the ones with text of their own. */
     /** What typing into an EMPTY new text box looks like: the default run of its first paragraph with the style record applied ({ hex, font, rtl, sz, b, i }), or null. */
     addedLook(scene, id) {
