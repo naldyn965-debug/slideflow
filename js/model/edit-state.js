@@ -45,6 +45,11 @@
 //
 // frame(id) puts a move and a resize of one element together: the <a:off> / <a:ext> its own xfrm would hold in the file (the move and the resize are both centre shifts and add up).
 //
+// LAYERS (Phase 3.2.7-E). The elements made in the preview are drawn above every element of the file, in the order of their records: the scene walks addedFor(part) first to last and gives each a higher z, so the
+// ORDER OF THE RECORDS IS THE STACKING ORDER (index 0 = the lowest of the elements made on that slide, the last = the topmost). layerOrder(part) reads it and reorderAdded(id, to) changes it ('front' | 'back' |
+// 'forward' | 'backward' | an index): it only moves the record inside the list of its own slide, nothing else (no id, frame, text, style, move or resize changes; the elements of the file are not in the list and are never
+// reordered, so they stay below). A change counts as a change of the content (version) and of the slide's added elements, so a scene built before it is built again.
+//
 // Why the local move is exact: an element's world matrix is W = M * Lm, with M = parent child space -> slide and Lm = the element's own box transform (translate to its centre, rotate,
 // flip). Moving the box by l in the parent space gives W' = T(L * l) * W where L is the linear part of M (M's translation drops out). So the slide move d is reached by l = L^-1 * d: the
 // group's rotation, flips and (non-uniform) scale are undone exactly, and the element's OWN rotation and flips never enter (they act about its centre, which only translates).
@@ -457,6 +462,30 @@ export function createEditState() {
     /** The boxes made on one slide (by part), oldest first. */
     addedFor(part) { return [...added.values()].filter((r) => r.part === part).map(copyAdded); },
     listAdded() { return [...added.values()].map(copyAdded); },
+    /**
+     * Phase 3.2.7-E: the elements made on one slide (by part) as ids, from the bottom of their stack to the top. This IS the order the scene draws them in (later = higher), see the LAYERS paragraph of the header. The elements of the
+     * file are never in it: they are always below.
+     */
+    layerOrder(part) { return [...added.values()].filter((r) => r.part === part).map((r) => r.id); },
+    /**
+     * Phase 3.2.7-E: change the stacking order of one element made in the preview, among the elements made on its own slide. `to` = 'front' (topmost), 'back' (lowest), 'forward' (one step up), 'backward' (one step down) or an integer
+     * index in layerOrder() (0 = the lowest; the element ends up AT that index). Only the position of the record in the list changes: its id, frame, text, style, move and resize are exactly what they were, other slides and the
+     * elements of the file are not touched. Returns { ok: true, changed, id, from, to (indexes before / after), count, order } (`changed` false when it already was there: a step past either end, or the index it has; the content
+     * version does not move then) or { ok: false, reason } with NOTHING changed: 'not-added' (not an element made in the preview), 'bad-position' (an unknown word, or an index that is not an integer inside the list).
+     */
+    reorderAdded(id, to) {
+      const rec = added.get(id); if (!rec) return { ok: false, reason: 'not-added' };
+      const all = [...added.values()]; const mine = all.filter((r) => r.part === rec.part); const n = mine.length; const from = mine.indexOf(rec);
+      const at = to === 'front' ? n - 1 : to === 'back' ? 0 : to === 'forward' ? Math.min(from + 1, n - 1) : to === 'backward' ? Math.max(from - 1, 0) : Number.isInteger(to) && to >= 0 && to < n ? to : null;
+      if (at === null) return { ok: false, reason: 'bad-position' };
+      const done = (changed, order) => ({ ok: true, changed, id, from, to: at, count: n, order });
+      if (at === from) return done(false, mine.map((r) => r.id));
+      const next = mine.slice(); next.splice(from, 1); next.splice(at, 0, rec);
+      let k = 0; const rebuilt = all.map((r) => (r.part === rec.part ? next[k++] : r)); // (the other slides' records keep their places; the records themselves are the same objects, so a text edit in progress is not cut off)
+      added.clear(); for (const r of rebuilt) added.set(r.id, r);
+      version++;
+      return done(true, next.map((r) => r.id));
+    },
     /** Replace the text of a box: `texts` = one string per paragraph, exactly as typed (a paragraph's direction follows its first strong letter). Returns { ok, changed, empty } (`empty`: nothing but white space is left). */
     setAddedText(id, texts) {
       const r = added.get(id); if (!r) return { ok: false, reason: 'unknown-box' }; if (r.kind !== 'textbox') return { ok: false, reason: 'not-a-text-box' };

@@ -11,6 +11,7 @@ import { isBlankText } from '../model/textbox.js';
 import { loadStyles } from '../render/fonts.js';
 import { styleBar } from './style-bar.js';
 import { elementLibrary } from './element-library.js';
+import { layersPanel } from './layers.js';
 import { errorState, friendly, spinner } from './states.js';
 
 const LEVEL = { native: 'Native', approximated: 'Approximated', opaque: 'Not drawn' };
@@ -22,6 +23,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const edits = editStateOf(parsed); // Phase 3.2.3-B / 3.2.4-B: completed moves and completed resizes, kept in memory for as long as this deck is open (temporary: nothing is written to the file or saved)
   let handle = null; let token = 0; let visible = false; let index = -1; let ro = null;
   let autoEdit = null; let pendingNote = null; // Phase 3.2.7-A: the id of a text box just made (text edit mode starts when the slide has been drawn with it), and a status line to show once the slide is drawn again
+  let layersFor = -1; // Phase 3.2.7-E: the slide the layers panel lists (it is emptied when another slide is drawn)
   let sel = null; let picked = null; // Phase 3.2.1: the selection controller of the drawn slide, and { slide, id } of the selected element (kept when the same slide is drawn again, dropped on any other slide)
 
   const film = h('ol', { class: 'film', 'aria-label': 'Slides (rendered)' }, parsed.slides.map((s, i) => h('li', {}, h('button', { type: 'button', class: 'film-item', 'data-i': i, onclick: () => onPick?.(i) },
@@ -36,15 +38,16 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, title: 'Remove the selected element (Delete)', 'aria-keyshortcuts': 'Delete Backspace', onclick: () => removeSelected() }, 'Remove');
   const dupBtn = h('button', { type: 'button', class: 'btn sf-add-dup', 'data-act': 'duplicate-added', disabled: true, title: 'Duplicate the selected element (Ctrl+D, or Cmd+D on a Mac)', 'aria-keyshortcuts': 'Control+D Meta+D', onclick: () => duplicateSelected() }, 'Duplicate'); // Phase 3.2.7-D
   const lib = elementLibrary({ onInsert: (icon) => addIcon(icon) }); // Phase 3.2.7-C: the Element Library (a searchable panel of icons); its button sits in the row of the add buttons, its panel floats under that row
-  const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); if (off) { removeBtn.disabled = true; dupBtn.disabled = true; } };
+  const layers = layersPanel({ onSelect: (id) => selectLayer(id), onOrder: (id, op) => reorderLayer(id, op), onMove: (id, to) => reorderLayer(id, to) }); // Phase 3.2.7-E: the layers panel (the elements made in the preview, top layer first) and the arrange buttons; the order itself is the edit-state's
+  const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); layers.setEnabled(!off); if (off) { removeBtn.disabled = true; dupBtn.disabled = true; } };
   const setActs = (id) => { const on = !!(id && edits.isAdded(id)); removeBtn.disabled = !on; dupBtn.disabled = !on; }; // Duplicate and Remove work on the elements made in the preview only
   const bar = styleBar({ edits }); // Phase 3.2.6-D: the style controls of the selected element (they call the controller's style(); the slide's notes are refreshed after every change)
   const el = h('div', { class: 'preview rendered', 'data-rendered': 'true' },
     film,
-    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies and Remove (Delete) deletes an element you added. Preview only: nothing is saved.')), bar.el, note, selNote),
+    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies and Remove (Delete) deletes an element you added. Preview only: nothing is saved.')), bar.el, note, selNote, layers.el),
     details);
 
-  const mark = (i) => [...film.children].forEach((li, k) => { const b = li.firstChild; b.setAttribute('aria-current', String(k === i)); if (k === i && visible) b.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); });
+  const mark = (i, still = false) => [...film.children].forEach((li, k) => { const b = li.firstChild; b.setAttribute('aria-current', String(k === i)); if (k === i && visible && !still) b.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); });
 
   function describe(rep, fonts, scene) {
     const total = rep.total || 0;
@@ -81,9 +84,11 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
 
   async function draw(i) {
     const my = ++token;
-    mark(i); addOff(true);
+    mark(i, true); addOff(true); if (layersFor !== i) { layers.clear(); layersFor = -1; }
     sel?.dispose(); sel = null; bar.bind(null); selNote.textContent = ''; // the old slide's selection ends with the old slide
     if (picked && picked.slide !== i) picked = null;
+    const held = frame.querySelector('.sf-slide') ? frame.offsetHeight : 0; // Phase 3.2.7-E: the slide keeps its height while it is drawn again, so the layers panel under it does not jump up and down (and the page does not scroll) on every reorder
+    if (held) frame.style.setProperty('min-height', `${held}px`);
     frame.replaceChildren(h('p', { class: 'status' }, spinner(), 'Rendering slide…'));
     try {
       await loadStyles();
@@ -107,10 +112,10 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       };
       let pendingFit = false; // a resize of the frame while text is being edited is applied when the mode ends (re-fitting text under the caret would make it jump)
       const fit = () => { if (sel && sel.editing != null) { pendingFit = true; return; } handle.setWidth(frame.clientWidth); };
-      fit();
+      fit(); frame.style.removeProperty('min-height');
       if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => fit()); ro.observe(frame); }
       sel = attachSelection(handle, scene, {
-        onChange: (id) => { const prev = picked && picked.slide === i ? picked.id : null; if (prev && prev !== id) emptyLeft(i, prev); picked = id ? { slide: i, id } : null; setActs(id); say(scene, id, id && sel ? sel.offset(id) : null, id && sel ? sel.size(id) : null); bar.sync(); },
+        onChange: (id) => { const prev = picked && picked.slide === i ? picked.id : null; if (prev && prev !== id) emptyLeft(i, prev); picked = id ? { slide: i, id } : null; setActs(id); syncLayers(i, id); say(scene, id, id && sel ? sel.offset(id) : null, id && sel ? sel.size(id) : null); bar.sync(); },
         onMove: (m) => { if (m.phase !== 'start') say(scene, m.id, m, sel ? sel.size(m.id) : null); }, // a completed move is committed to the temporary edit-state, which draws it again on every redraw of this slide
         onResize: (r) => { if (r.phase !== 'start') say(scene, r.id, sel ? sel.offset(r.id) : null, r); }, // a completed resize is committed to the temporary edit-state (3.2.4-B), which draws it again on every redraw of this slide
         onEdit: (m) => { // Phase 3.2.5-A / B: text edit mode (a draft kept in the temporary edit-state on every exit but Escape; nothing is saved)
@@ -123,14 +128,15 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       });
       bar.bind({ sel, scene, onApplied: () => { if (my === token) refresh(); } });
       if (!(picked && sel.select(picked.id))) { picked = null; say(scene, null); } // drawn again (tab shown again): the same element stays selected
-      refresh(); addOff(false); setActs(sel.id);
+      refresh(); addOff(false); setActs(sel.id); syncLayers(i, sel.id);
       if (pendingNote) { selNote.textContent = pendingNote; pendingNote = null; }
       if (autoEdit && sel.id === autoEdit) { const id = autoEdit; autoEdit = null; startEdit(my, sel, id, 0); } // a text box just made: its text is edited at once
     } catch (e) {
       console.error(e);
       if (my !== token) return;
+      frame.style.removeProperty('min-height');
       frame.replaceChildren(errorState(new Error(`This slide could not be rendered. ${friendly(e)}`), () => draw(i)));
-      note.textContent = ''; selNote.textContent = '';
+      note.textContent = ''; selNote.textContent = ''; layers.clear(); layersFor = -1;
       details.replaceChildren();
     }
   }
@@ -168,6 +174,37 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   function refuse(why) {
     const id = sel && sel.id; const scene = scenes.get(index); if (!id || !scene) return;
     say(scene, id, sel.offset(id), sel.size(id)); selNote.textContent += `. ${why}.`;
+  }
+  /** Phase 3.2.7-E: what the layers panel shows for slide i: the elements made on it from the lowest to the topmost (the edit-state's order IS the drawing order), and the selected one. */
+  function syncLayers(i, selected) {
+    const part = parsed.slides[i].part;
+    const hint = (r) => { if (r.kind !== 'textbox' || !r.paras) return ''; const t = r.paras.map((p) => p.text).join(' ').replace(/\s+/g, ' ').trim(); return t.length > 28 ? `${t.slice(0, 28)}…` : t; };
+    layers.sync({ items: edits.layerOrder(part).map((id) => { const r = edits.getAdded(id); return { id, name: r.name, kind: r.kind, hint: hint(r) }; }), selected: selected ?? null });
+    layersFor = i;
+  }
+  /** Phase 3.2.7-E: a row of the layers panel was chosen: that element is selected on the slide (the slide's own selection is what the panel follows). */
+  function selectLayer(id) {
+    if (!sel || !visible || !handle || addBtns[0].disabled || !edits.isAdded(id)) return;
+    sel.select(id); // (ends a text edit, moves the outline and the handles; onChange updates the panel, the buttons and the status line)
+  }
+  /**
+   * Phase 3.2.7-E: change the stacking order of an element the preview added: `to` = 'front' | 'forward' | 'backward' | 'back' (the buttons, Alt+arrows) or an index from the lowest (a drop). Only the edit-state's order changes; the slide is drawn
+   * again from it (the same road as Duplicate), so the drawing, the scene and the panel can never disagree. The element ends up selected. An element of the file is never reordered.
+   */
+  function reorderLayer(id, to) {
+    const i = index; const scene = scenes.get(i);
+    if (!visible || !handle || !scene || addBtns[0].disabled || !sel || !edits.isAdded(id)) return;
+    const name = edits.getAdded(id).name; const q = name ? `“${name}”` : 'the element';
+    sel.endEdit('api'); // a text box being edited keeps its draft first
+    const r = edits.reorderAdded(id, to); if (!r.ok) return;
+    picked = { slide: i, id }; autoEdit = null;
+    if (!r.changed) { // already there (a step past the front or the back, or a drop where it was): nothing to draw again
+      sel.select(id);
+      return refuse(`${q} is already ${to === 'front' || to === 'forward' ? 'in front of the others' : to === 'back' || to === 'backward' ? 'behind the others' : 'in that place'}`);
+    }
+    const said = { front: `Brought ${q} to the front`, back: `Sent ${q} to the back`, forward: `Brought ${q} forward`, backward: `Sent ${q} backward` }[to] || `Moved ${q} to layer ${r.count - r.to} of ${r.count} from the top`;
+    pendingNote = `${said} (preview only: not saved).`;
+    draw(i); // the scene is built again with the new order; the element stays selected
   }
   /**
    * Keyboard (Phase 3.2.7-D): Ctrl/Cmd+D duplicates and Delete / Backspace removes the selected element. It never acts while text is being edited, while the focus is in a field, the style bar or the library's panel (typing, the text editor), while a pointer is down (a drag), with other modifier keys, or for a key already handled; with nothing selected it does nothing and does not stop the browser's own use of the key.
@@ -226,6 +263,6 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     goto(i) { index = i; mark(i); if (visible) draw(i); },
     show() { visible = true; el.hidden = false; if (index < 0) index = current(); mark(index); draw(index); },
     hide() { sel?.endEdit('hide'); lib.close(false); visible = false; token++; },
-    dispose() { token++; afterPress.length = 0; document.removeEventListener('keydown', onKey); el.removeEventListener('pointerdown', onDown, true); document.removeEventListener('pointerup', onUp, true); document.removeEventListener('pointercancel', onUp, true); ro?.disconnect(); bar.dispose(); lib.dispose(); sel?.dispose(); sel = null; handle?.dispose(); handle = null; scenes.clear(); edits.clear(); },
+    dispose() { token++; afterPress.length = 0; document.removeEventListener('keydown', onKey); el.removeEventListener('pointerdown', onDown, true); document.removeEventListener('pointerup', onUp, true); document.removeEventListener('pointercancel', onUp, true); ro?.disconnect(); bar.dispose(); lib.dispose(); layers.dispose(); sel?.dispose(); sel = null; handle?.dispose(); handle = null; scenes.clear(); edits.clear(); },
   };
 }
