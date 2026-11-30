@@ -75,6 +75,13 @@
 // ORIGINAL text DOM is put back; the draft is kept (handed to edits.commitText, the text box drawn again from the edit-state) on every exit except Escape, a structure violation and reset(), and is drawn again
 // with the slide on every redraw, like the moves and resizes. Never written to the scene or the XML; this file asks text-edit.js, it does not touch the text itself.
 //
+// ALIGNMENT & SNAP (Phase 3.2.7-F). Only for the elements made in the preview (edits.isAdded(id): text boxes, shapes, icons); an element of the file is dragged exactly as before (no snapping, no guides) and is never aligned.
+//   - Snap: while such an element is MOVED (not resized), its left / centre / right and top / middle / bottom lines snap onto the lines of the slide (edges and centre) and of the other elements made on the slide
+//     when one is within SNAP_PX screen pixels (so a few points at any zoom); magenta guides (`.sf-guides`, pointer-transparent, removed when the drag ends) show every line it now lies on. The snapped offset is worked
+//     out again from the pointer on every move (js/model/align.js has no memory), so the element is never held back: past the threshold it is exactly under the pointer. Holding Alt (live, also pressed or released mid-drag),
+//     the `snap` option / setSnap(false) and every cancel path (Escape, pointercancel, ...) switch it off or undo it. The result is committed through the same move commit as any drag.
+//   - align(mode) / distribute(axis): put the selected element on the slide's left / centre / right / top / middle / bottom, or give the elements made on this slide equal gaps. They measure the frames as drawn (boxAt),
+//     ask js/model/align.js for the shifts and apply them through the SAME offsets and the SAME edits.commit as a drag (setOffset + commit; all or nothing), so rendering, selection, layers and edit-state cannot disagree.
 // STYLES (Phase 3.2.6-C). With an `edits` option this controller is the one place that connects the edit-state's style records (3.2.6-A) to the renderer's handle.setStyle (3.2.6-B): it asks the edit-state what a record is
 // and asks the renderer to draw it, and decides neither. Nothing is written to the scene or the XML, nothing is exported, there is no control and no undo (all later stages).
 //   - style(id, patch) (async) commits the patch to the edit-state (commitStyle) and draws the element's record; it resolves to the commit's result plus { drawn, stale }. A commit that is refused or changes nothing draws nothing.
@@ -86,6 +93,7 @@
 //     being drawn text edit mode is refused ('style-pending'): the draw would replace the text box the session holds.
 //   - dispose() leaves drawn styles as they are, like drawn texts (they are the drawn slide's, not this controller's); the next controller draws them again from the edit-state.
 import { MIN_PT, FLAT_PT, MAX_TIMES, SAME_PT } from '../model/resize-limits.js';
+import { aabb, alignShift, distributeShifts, snapMove, guidesFor, ALIGN_MODES, SNAP_EPS } from '../model/align.js';
 import { textEditability, startTextEdit } from './text-edit.js';
 import { startFreeEdit } from './textbox-edit.js'; // Phase 3.2.7-A: the editor of a new text box
 import { isBlankText } from '../model/textbox.js';
@@ -95,6 +103,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']; // Phase 3.2.2-A: the resize handles (positioned by css/render.css); they take no pointer events: a press on one is found by geometry (handleAt, Phase 3.2.4-A)
 const TAP = { mouse: 4, pen: 6, touch: 10 }; // max pointer travel (CSS px) between press and release
 const SLOP = { mouse: 3, pen: 6, touch: 10 }; // reach around the pointer (CSS px) for hairline outlines
+const SNAP_PX = { mouse: 6, pen: 8, touch: 10 }; // Phase 3.2.7-F: how close (CSS px, so the same on screen at every zoom) a dragged element's line must come to a line of the slide or of another element made in the preview to snap onto it
 const r3 = (n) => Math.round(n * 1000) / 1000;
 const r6 = (n) => Math.round(n * 1e6) / 1e6;
 const ZERO = Object.freeze({ dx: 0, dy: 0 });
@@ -182,7 +191,7 @@ function nearOutline(root, handle, scene, x, y, reachPx, offsetOf = () => ZERO, 
  * `onEdit({ id, phase, reason?, message? })` (Phase 3.2.5-A) fires when text edit mode starts ('start'), ends ('end', with the reason: escape, outside, select, clear, reset, dispose, blur, structure, api) or is refused ('refused', with a reason code and a message for the status line).
  * `edits` (Phase 3.2.3-B / 3.2.4-B, optional) is the deck's temporary edit-state: completed moves and completed resizes are committed to it and its moves and resizes for this slide are drawn on attach (see the header).
  */
-export function attachSelection(handle, scene, { onChange, onMove, onResize, onEdit, edits } = {}) {
+export function attachSelection(handle, scene, { onChange, onMove, onResize, onEdit, edits, snap } = {}) {
   const { root } = handle;
   let selected = null; let outline = null; let down = null;
   const offsets = new Map(); // id -> { dx, dy } preview offset in slide points (never written to the scene)
@@ -196,6 +205,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
   let drawing = 0; // style draws in flight (a record being drawn may wait for a font): text edit mode is refused meanwhile
   let ready = Promise.resolve(); // the style records of this slide drawn on attach (below)
   let disposed = false;
+  let snapOn = snap !== false; let guideEl = null; // Phase 3.2.7-F: snapping on / off (the host's switch) and the guide lines drawn while a snapped move is in progress
   const offsetOf = (id) => offsets.get(id) || ZERO;
   const sizeOf = (id) => sizes.get(id) || null;
 
@@ -315,6 +325,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
   const blockSelect = (e) => e.preventDefault(); // no text selection while an element is being dragged
   const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishDrag(false); } };
   const onBlur = () => finishDrag(false);
+  const onAlt = (e) => { if (e.key === 'Alt' && drag && !drag.hdl && drag.last && down) { e.preventDefault(); follow({ clientX: drag.last.x, clientY: drag.last.y, altKey: e.type === 'keydown' }, down); } }; // Alt pressed or released mid-drag turns snapping off / on at once (a bare Alt would also wake the browser's menu)
   function beginDrag(d) {
     if (drag || !selected || !d.p0) return false;
     drag = { id: selected, pid: d.id, from: { ...offsetOf(selected) }, hdl: d.hdl || null, fromSize: d.hdl ? sizeOf(selected) : null };
@@ -322,14 +333,18 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     try { root.setPointerCapture(d.id); } catch { /* the pointer is already gone: its pointerup / pointercancel will not come, the next event ends the drag */ }
     root.style.userSelect = 'none'; globalThis.getSelection?.()?.removeAllRanges();
     document.addEventListener('keydown', onKey, true); document.addEventListener('selectstart', blockSelect, true); window.addEventListener('blur', onBlur);
+    document.addEventListener('keydown', onAlt, true); document.addEventListener('keyup', onAlt, true);
     if (drag.hdl) onResize?.({ id: drag.id, ...sizeInfo(drag.id), phase: 'start' }); else onMove?.({ id: drag.id, ...offsetOf(drag.id), phase: 'start' });
     return true;
   }
   /** Put the dragged element where the pointer is (relative to where it was pressed, both measured on the slide as drawn now). */
-  function follow(e, d) {
+  function follow(e, d, final = false) {
     const p = drag && slidePt(e.clientX, e.clientY); if (!p) return;
     if (drag.hdl) { resizeTo(p, d); return; }
-    setOffset(drag.id, clampOffset(drag.id, { dx: drag.from.dx + p[0] - d.p0[0], dy: drag.from.dy + p[1] - d.p0[1] }, drag.from));
+    const free = final && drag.free !== undefined ? drag.free : !!e.altKey; // (the release keeps what the last move showed: letting go of Alt a moment before the button must not make the element jump)
+    drag.last = { x: e.clientX, y: e.clientY }; drag.free = free;
+    const raw = clampOffset(drag.id, { dx: drag.from.dx + p[0] - d.p0[0], dy: drag.from.dy + p[1] - d.p0[1] }, drag.from);
+    setOffset(drag.id, snapped(raw, free, d.type));
   }
   /** End the drag. keep = the move / resize stays (pointerup); otherwise the element goes back to where / how it was before this drag. A kept move or resize is committed to the edit-state (when there is
    *  one); if that refuses it (a parent group that cannot be inverted, a frame outside the size limits) the drag counts as cancelled, so the drawn slide never shows a move or size the edit-state does not hold. */
@@ -343,14 +358,90 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
       if (keep && edits) { const o = offsetOf(dr.id); if (!edits.commit(scene, dr.id, o.dx, o.dy).ok) keep = false; }
       if (!keep) setOffset(dr.id, dr.from);
     }
-    setCursor('');
+    setCursor(''); guidesOff();
     try { root.releasePointerCapture(dr.pid); } catch { /* not captured any more */ }
     root.style.removeProperty('user-select');
     document.removeEventListener('keydown', onKey, true); document.removeEventListener('selectstart', blockSelect, true); window.removeEventListener('blur', onBlur);
+    document.removeEventListener('keydown', onAlt, true); document.removeEventListener('keyup', onAlt, true);
     down = null;
     if (dr.hdl) onResize?.({ id: dr.id, ...sizeInfo(dr.id), phase: keep ? 'end' : 'cancel' }); else onMove?.({ id: dr.id, ...offsetOf(dr.id), phase: keep ? 'end' : 'cancel' });
   }
 
+  // ---- alignment & snap (Phase 3.2.7-F) ----
+  /** The box (slide points) an element is drawn in right now, or with the preview offset `off` instead of its own: the file frame's centre + the resize shift + the offset, in the resized size, enclosed (AABB). */
+  function boxAt(id, off = offsetOf(id)) {
+    const W = scene.byId.get(id)?.world; if (!W) return null;
+    const r = sizes.get(id);
+    return aabb(W.cx / E + (r ? r.tx : 0) + off.dx, W.cy / E + (r ? r.ty : 0) + off.dy, r ? r.w : W.w / E, r ? r.h : W.h / E, W.rot || 0);
+  }
+  /** Ids of the elements made in the preview on this slide that are drawn, in stacking order (lowest first); none without an edit-state. */
+  const madeHere = () => (edits && edits.layerOrder && edits.isAdded ? edits.layerOrder(scene.part).filter((id) => selectable(scene, handle, id)) : []);
+  const slideBox = () => ({ w: scene.width / E, h: scene.height / E });
+  function guidesOff() { guideEl?.remove(); guideEl = null; }
+  function drawGuides(list) {
+    if (!list.length) { guidesOff(); return; }
+    if (!guideEl) { guideEl = document.createElement('div'); guideEl.className = 'sf-guides'; guideEl.setAttribute('aria-hidden', 'true'); root.append(guideEl); }
+    const L = (v) => `calc(var(--u) * ${r3(v)})`;
+    guideEl.replaceChildren(...list.map((g) => {
+      const n = document.createElement('div'); n.className = 'sf-guide'; n.dataset.axis = g.axis; n.dataset.at = String(r3(g.at));
+      if (g.axis === 'x') { n.style.setProperty('left', L(g.at)); n.style.setProperty('top', L(g.from)); n.style.setProperty('height', L(g.to - g.from)); } else { n.style.setProperty('top', L(g.at)); n.style.setProperty('left', L(g.from)); n.style.setProperty('width', L(g.to - g.from)); }
+      return n;
+    }));
+  }
+  /** The offset a move of the dragged element ends at once snapping is applied to `raw` (the offset the pointer asks for, already clamped), and the guides drawn for it. Nothing snaps for an element of the file, with snapping off,
+   *  with Alt held (`free`), or for a slide with no size; the threshold is SNAP_PX screen pixels. */
+  function snapped(raw, free, type) {
+    guidesOff();
+    if (free || !snapOn || !edits || !edits.isAdded || !edits.isAdded(drag.id)) return raw;
+    const r = root.getBoundingClientRect(); const u = r.width / (scene.width / E); if (!(u > 0)) return raw;
+    const targets = madeHere().filter((id) => id !== drag.id).map((id) => ({ id, box: boxAt(id) })).filter((t) => t.box);
+    const box = boxAt(drag.id, raw); if (!box) return raw;
+    const s = snapMove(box, targets, slideBox(), (SNAP_PX[type] || SNAP_PX.mouse) / u);
+    const out = s.dx || s.dy ? clampOffset(drag.id, { dx: raw.dx + s.dx, dy: raw.dy + s.dy }, drag.from) : raw;
+    drawGuides(guidesFor(boxAt(drag.id, out), targets, slideBox())); // (worked out from where the element really is, so a guide is never drawn for a line it is not on)
+    return out;
+  }
+  /** Apply new TOTAL offsets to several elements at once and commit each as a move (the same commit a drag makes). All or nothing: if the edit-state refuses one, the ones done are put back. Returns { ok: true } or { ok: false, reason }. */
+  function applyOffsets(list) {
+    const done = [];
+    for (const x of list) {
+      const was = { ...offsetOf(x.id) }; const r = edits.commit(scene, x.id, x.dx, x.dy);
+      if (!r.ok) { for (const d of done.reverse()) { edits.commit(scene, d.id, d.was.dx, d.was.dy); setOffset(d.id, d.was); } return { ok: false, reason: r.reason }; }
+      done.push({ id: x.id, was }); setOffset(x.id, { dx: x.dx, dy: x.dy });
+    }
+    return { ok: true };
+  }
+  /** Align the selected element made in the preview to the slide: mode = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'. Returns { ok: true, changed, id, mode, dx, dy (slide points) } or { ok: false, reason }
+   *  with nothing changed: 'bad-mode', 'no-edit-state', 'nothing-selected', 'not-added' (an element of the file is never moved by this), 'busy' (a drag is in progress), 'gone' (a text box that held no text was removed), 'refused'. */
+  function alignSelected(mode) {
+    if (!ALIGN_MODES.includes(mode)) return { ok: false, reason: 'bad-mode' };
+    if (!edits || !edits.isAdded || !edits.commit) return { ok: false, reason: 'no-edit-state' };
+    if (selected == null) return { ok: false, reason: 'nothing-selected' };
+    if (!edits.isAdded(selected)) return { ok: false, reason: 'not-added' };
+    if (drag) return { ok: false, reason: 'busy' };
+    const id = selected; endEdit('align'); // (a text box being edited keeps its draft; one that never got text is removed by the page, so it may be gone)
+    if (selected !== id || !scene.byId.has(id) || !edits.isAdded(id)) return { ok: false, reason: 'gone' };
+    const box = boxAt(id); const sh = box && alignShift(box, mode, scene.width / E, scene.height / E); if (!sh) return { ok: false, reason: 'refused' };
+    if (Math.abs(sh.dx) <= SNAP_EPS && Math.abs(sh.dy) <= SNAP_EPS) return { ok: true, changed: false, id, mode, dx: 0, dy: 0 };
+    const o = offsetOf(id); const r = applyOffsets([{ id, dx: o.dx + sh.dx, dy: o.dy + sh.dy }]);
+    return r.ok ? { ok: true, changed: true, id, mode, dx: sh.dx, dy: sh.dy } : { ok: false, reason: 'refused' };
+  }
+  /** Give the elements made in the preview on this slide equal gaps along one axis ('horizontal' | 'vertical'), see js/model/align.js. Returns { ok: true, changed, axis, count, gap } or { ok: false, reason } with nothing
+   *  changed: 'bad-axis', 'no-edit-state', 'busy', 'few' (fewer than three elements), 'no-room' (together wider than the span they cover), 'refused'. */
+  function distributeMade(axis) {
+    if (!edits || !edits.isAdded || !edits.commit) return { ok: false, reason: 'no-edit-state' };
+    if (drag) return { ok: false, reason: 'busy' };
+    if (axis !== 'horizontal' && axis !== 'vertical') return { ok: false, reason: 'bad-axis' };
+    if (madeHere().length < 3) return { ok: false, reason: 'few' };
+    endEdit('distribute');
+    const ids = madeHere(); if (ids.length < 3) return { ok: false, reason: 'few' };
+    const res = distributeShifts(ids.map((id) => ({ id, box: boxAt(id) })), axis);
+    if (!res.ok) return { ok: false, reason: res.reason };
+    if (!res.changed) return { ok: true, changed: false, axis, count: ids.length, gap: res.gap };
+    const hz = axis === 'horizontal';
+    const r = applyOffsets(res.shifts.filter((x) => Math.abs(x.d) > 1e-9).map((x) => { const o = offsetOf(x.id); return { id: x.id, dx: o.dx + (hz ? x.d : 0), dy: o.dy + (hz ? 0 : x.d) }; }));
+    return r.ok ? { ok: true, changed: true, axis, count: ids.length, gap: res.gap } : { ok: false, reason: 'refused' };
+  }
   /** Text edit mode (Phase 3.2.5-A): start it for the selected element (`pt` = client point for the caret), or report why not. Returns { ok: true } or { ok: false, reason, message }. */
   function beginEdit(id = selected, pt = null) {
     if (id == null || id !== selected) return { ok: false, reason: 'not-selected', message: 'Select a text shape first.' };
@@ -481,7 +572,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     down = null;
     if (d?.grab && e.pointerId === d.id) {
       if (!drag && Math.hypot(e.clientX - d.x, e.clientY - d.y) > TAP[d.type]) beginDrag(d); // released far from the press without a move event in between: still a drag
-      if (drag) { follow(e, d); finishDrag(true); return; } // a drag is never also a click
+      if (drag) { follow(e, d, true); finishDrag(true); return; } // a drag is never also a click
     }
     if (!d || e.pointerId !== d.id || Math.hypot(e.clientX - d.x, e.clientY - d.y) > TAP[d.type]) return; // moved: a drag or a text selection, not a click
     const id = pick(d.x, d.y, d.type); // what was under the pointer when it was pressed
@@ -543,8 +634,17 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     reset() { endEdit('reset'); finishDrag(false); if (edits) { if (edits.discardStyle && edits.stylesForSlide) for (const m of edits.stylesForSlide(scene.part)) { edits.discardStyle(m.id); drawStyle(m.id); } let t = false; for (const m of edits.textsForSlide(scene.part)) { edits.discardText(m.id); handle.setText?.(m.id, scene.byId.get(m.id).text, false); t = true; } if (t) handle.fitText(); } for (const id of [...sizes.keys()]) { setSize(id, null); edits?.discardResize(id); } for (const id of [...offsets.keys()]) { setOffset(id, ZERO); edits?.discard(id); } },
     /** The size of an element as drawn, in slide points: { w, h } and { dw, dh } against the file ({ dw: 0, dh: 0 } when it has not been resized). With an `edits` option a completed resize is in the edit-state too. */
     size(id) { return sizeInfo(id); },
+    /** Phase 3.2.7-F: align the selected element made in the preview to the slide ('left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'): see alignSelected(). */
+    align: alignSelected,
+    /** Phase 3.2.7-F: equal gaps between the elements made in the preview on this slide, 'horizontal' or 'vertical': see distributeMade(). */
+    distribute: distributeMade,
+    /** Phase 3.2.7-F: whether a move snaps (the host's switch; Alt held during a drag overrides it). */
+    get snap() { return snapOn; },
+    setSnap(on) { snapOn = !!on; if (!snapOn) guidesOff(); },
+    /** The box (slide points: l, t, r, b, cx, cy, w, h) an element is drawn in now, or null. */
+    box(id) { return boxAt(id); },
     dispose() {
-      disposed = true; endEdit('dispose'); finishDrag(false); setCursor(''); for (const id of [...sizes.keys()]) setSize(id, null); for (const id of [...offsets.keys()]) setOffset(id, ZERO); // the preview goes off the drawn slide; committed moves and resizes stay in the edit-state and are drawn again by the next controller
+      disposed = true; endEdit('dispose'); finishDrag(false); guidesOff(); setCursor(''); for (const id of [...sizes.keys()]) setSize(id, null); for (const id of [...offsets.keys()]) setOffset(id, ZERO); // the preview goes off the drawn slide; committed moves and resizes stay in the edit-state and are drawn again by the next controller
       root.removeEventListener('pointerdown', onDown); root.removeEventListener('touchstart', onTouchStart); root.removeEventListener('pointermove', onPointerMove); root.removeEventListener('pointerup', onUp); root.removeEventListener('pointercancel', onCancel);
       root.removeEventListener('lostpointercapture', onLost); root.removeEventListener('dragstart', onDragStart); root.removeEventListener('dblclick', onDblClick);
       if (selected != null) grabbable(selected, false);

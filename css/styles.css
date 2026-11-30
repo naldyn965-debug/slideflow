@@ -303,3 +303,16 @@ progress { width: 100%; height: 6px; accent-color: var(--ink); }
 .sf-layer[data-drop="after"]::after { bottom: -3px; }
 .sf-layers-note { margin: 0; }
 @media (pointer: coarse) { .sf-layer-grip { width: 40px; } .sf-layer-pick { min-height: 44px; } .sf-layers-bar .btn { min-height: 40px; } }
+
+/* Phase 3.2.7-F: the align panel (js/ui/align.js) under the slide's status line: align the selected element made in the preview to the slide, distribute the elements made on the slide, and the Snap switch. Hidden while the slide has no element of its own. Static rules only: the CSP forbids inline styles. */
+.sf-align { display: grid; gap: 8px; margin: 8px 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: var(--r-ctl); background: var(--canvas); }
+.sf-align[hidden] { display: none; }
+.sf-align-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.sf-align-title { margin: 0; font-size: 14px; }
+.sf-align-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.sf-align .btn { min-height: 34px; padding: 0 10px; font-size: 13px; }
+.sf-align .btn[disabled] { opacity: 0.55; cursor: not-allowed; }
+.sf-align .btn[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.sf-align[data-busy="true"] .sf-align-row { opacity: 0.6; }
+.sf-align-note { margin: 0; }
+@media (pointer: coarse) { .sf-align .btn { min-height: 40px; } }

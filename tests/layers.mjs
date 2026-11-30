@@ -221,7 +221,11 @@ async function openRendered(pg, name, file = SEL) {
   const idle = async () => { await ui.waitForTimeout(700); await ui.waitForFunction(() => !document.querySelector('.sf-frame .status') && document.querySelector('.rendered-host .sf-slide') && !document.querySelector('.sf-add-tb').disabled); };
   await idle();
   const slideBox = () => ui.evaluate(() => { const r = document.querySelector('.rendered-host .sf-slide').getBoundingClientRect(); return { x: r.left, y: r.top, s: r.width / 960 }; });
-  const at = async (x, y) => { const b = await slideBox(); return [b.x + x * b.s, b.y + y * b.s]; };
+  const at = async (x, y) => { // (Phase 3.2.7-F: the dialog's scroll extent grew with the align panel, so a click on a layer button can scroll the slide far out of view: bring the point back on screen first)
+    let b = await slideBox(); const py = b.y + y * b.s;
+    if (py < 60 || py > 900) { await ui.evaluate(() => document.querySelector('.rendered-host .sf-slide').scrollIntoView({ block: 'center' })); await ui.waitForTimeout(60); b = await slideBox(); }
+    return [b.x + x * b.s, b.y + y * b.s];
+  };
   const fileIds = await ui.evaluate(() => [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].map((n) => n.dataset.id));
   const norm = `(s) => s.replace(/ id="[^"]*"/g, '').replace(/url\\(#[^)]*\\)/g, 'url(#)').replace(/blob:[^"')]+/g, 'blob:')`;
   const nodes = () => ui.evaluate(({ fileIds, norm }) => { const N = eval(norm); return [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].map((n) => { const r = n.getBoundingClientRect(); return { id: n.dataset.id, added: !fileIds.includes(n.dataset.id), name: n.dataset.name || '', z: Number(n.dataset.z), html: N(n.outerHTML.replace(/ ?(touch-action: none;|cursor: move;)/g, '')), box: [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10) / 10) }; }); }, { fileIds, norm });

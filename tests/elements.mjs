@@ -364,7 +364,7 @@ const at = async (pg, x, y) => { const b = await slideBox(pg); return [b.x + x *
   const openLib = async () => { await ui.click('.sf-lib-toggle'); await ui.waitForSelector('.sf-lib:not([hidden]) .sf-lib-tile'); await ui.waitForTimeout(150); };
   const tile = (id) => ui.locator(`.sf-lib-tile[data-icon="${id}"]`);
   const insert = async (id) => { if (!(await lib()).open) await openLib(); await ui.fill('.sf-lib-q', ''); await ui.click('.sf-lib-cat[data-cat="all"]'); await tile(id).click(); await idle(); };
-  const dragBy = async (x, y, dx, dy) => { await ui.mouse.move(x, y); await ui.mouse.down(); await ui.mouse.move(x + dx, y + dy, { steps: 6 }); await ui.mouse.up(); await ui.waitForTimeout(400); };
+  const dragBy = async (x, y, dx, dy) => { await ui.keyboard.down('Alt'); await ui.mouse.move(x, y); await ui.mouse.down(); await ui.mouse.move(x + dx, y + dy, { steps: 6 }); await ui.mouse.up(); await ui.keyboard.up('Alt'); await ui.waitForTimeout(400); }; // (Phase 3.2.7-F: Alt = no snapping; these checks measure an exact distance, with other elements made earlier lying close by)
   const corner = async (h) => ui.evaluate((h) => { const e = document.querySelector(`.rendered-host .sf-sel .sf-hdl[data-h="${h}"]`).getBoundingClientRect(); return { x: e.left + e.width / 2, y: e.top + e.height / 2 }; }, h);
 
   // the button and the closed panel
