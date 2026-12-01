@@ -209,9 +209,9 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     pendingNote = `${said} (preview only: not saved).`;
     draw(i); // the scene is built again with the new order; the element stays selected
   }
-  /** Phase 3.2.7-F: what the align panel shows for slide i: how many elements the preview made on it, whether the selected one is such an element, and whether snapping is on. */
+  /** Phase 3.2.7-F / Native N1: what the align panel shows for slide i: how many elements the preview made on it, how many elements (original or made) it can align, whether one is selected (any selected element can be aligned), and whether snapping is on. */
   function syncAlign(i, selected) {
-    align.sync({ canAlign: !!(selected && edits.isAdded(selected)), count: edits.layerOrder(parsed.slides[i].part).length, snap: snapOn });
+    align.sync({ canAlign: !!selected, count: edits.layerOrder(parsed.slides[i].part).length, total: sel ? sel.selectableCount : 0, snap: snapOn });
   }
   /** Status line after an align / distribute / snap action: the line of the selected element (or the idle line's place) and what happened. */
   function tell(scene, text) {
@@ -221,12 +221,11 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const ALIGN_SAY = { left: ['Aligned', 'to the left edge of the slide', 'aligned to the left edge of the slide'], hcenter: ['Centered', 'horizontally on the slide', 'centered horizontally on the slide'], right: ['Aligned', 'to the right edge of the slide', 'aligned to the right edge of the slide'], top: ['Aligned', 'to the top edge of the slide', 'aligned to the top edge of the slide'], vcenter: ['Centered', 'vertically on the slide', 'centered vertically on the slide'], bottom: ['Aligned', 'to the bottom edge of the slide', 'aligned to the bottom edge of the slide'] };
   /**
    * Phase 3.2.7-F: align the selected element to the slide ('left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'). The selection controller measures the frame, asks js/model/align.js and moves it through its own offsets and the
-   * edit-state's move commit (no redraw: the element, its outline and the layers panel are as they were; the move survives a redraw like any other). An element of the file is never aligned.
+   * edit-state's move commit (no redraw: the element, its outline and the layers panel are as they were; the move survives a redraw like any other). Native N1: an element of the file is aligned the same way (a preview move: the PPTX is never changed).
    */
   function alignSelected(mode) {
     const id = sel && sel.id; const scene = scenes.get(index);
     if (!id || !visible || !handle || !scene || addBtns[0].disabled) return;
-    if (!edits.isAdded(id)) return refuse('The elements of the file cannot be aligned (only elements added in the preview can)');
     const name = scene.byId.get(id)?.name; const q = name ? `“${name}”` : 'the element'; const w = ALIGN_SAY[mode];
     const r = sel.align(mode);
     if (!r.ok) { if (r.reason === 'gone') return; return tell(scene, 'This element could not be aligned.'); }
@@ -243,7 +242,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   /** Phase 3.2.7-F: the Snap button. Only a switch for dragging: it moves nothing. */
   function setSnap(on) {
     snapOn = !!on; sel?.setSnap(snapOn); if (index >= 0 && parsed.slides[index]) syncAlign(index, sel ? sel.id : null);
-    const scene = scenes.get(index); if (scene && sel) tell(scene, snapOn ? 'Snapping is on: a dragged element snaps to the slide’s edges and centre and to the other elements you added (hold Alt to move freely).' : 'Snapping is off.');
+    const scene = scenes.get(index); if (scene && sel) tell(scene, snapOn ? 'Snapping is on: a dragged element snaps to the slide’s edges and centre and to the other elements on the slide (hold Alt to move freely).' : 'Snapping is off.');
   }
   /**
    * Keyboard (Phase 3.2.7-D): Ctrl/Cmd+D duplicates and Delete / Backspace removes the selected element. It never acts while text is being edited, while the focus is in a field, the style bar or the library's panel (typing, the text editor), while a pointer is down (a drag), with other modifier keys, or for a key already handled; with nothing selected it does nothing and does not stop the browser's own use of the key.

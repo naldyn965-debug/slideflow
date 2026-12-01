@@ -1,4 +1,4 @@
-// Mutation checks of Phase 3.2.7-F (Alignment & Snap). Run: node tests/mutations-3.2.7F.mjs [--jobs N] [--only id,id]
+// Mutation checks of Phase 3.2.7-F (Alignment & Snap) and Native N1 (the same for the original elements; ids n1-*, and the ones marked "Native N1"). Run: node tests/mutations-3.2.7F.mjs [--jobs N] [--only id,id]
 // Each mutation changes ONE thing in a copy of the project (a production file: a wrong constant, a flipped condition, a removed call), runs tests/align.mjs on the copy (with SF_BAIL=1: it stops at the first failing check) and
 // expects it to FAIL ("killed"). A mutation that survives is a test gap or an equivalent mutation (one that changes nothing observable; the reason is written in the list, marked EQUIVALENT).
 // The real project is never touched; the copies are in the system temp directory and are removed afterwards.
@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const onlyArg = process.argv.indexOf('--only') > 0 ? process.argv[process.argv.indexOf('--only') + 1].split(',') : null;
+// --nostatic: also switches OFF the static source-pattern guards of tests/align.mjs in the copy, so a mutation has to be killed by a BEHAVIOURAL test (drawn boxes, edit-state, real UI), not by a text check.
+const noStatic = process.argv.includes('--nostatic');
 const jobs = Number(process.argv[process.argv.indexOf('--jobs') + 1]) || 3;
 
 const M = (id, file, from, to, why) => ({ id, file, from, to, why });
@@ -70,8 +72,8 @@ const MUTATIONS = [
   M('sel-alt', S, 'const free = final && drag.free !== undefined ? drag.free : !!e.altKey;', 'const free = false;', 'Alt does not switch snapping off'),
   M('sel-alt-release', S, 'const free = final && drag.free !== undefined ? drag.free : !!e.altKey;', 'const free = !!e.altKey;', 'the release uses the Alt state of the release event (the element jumps)'),
   M('sel-switch', S, 'if (free || !snapOn || !edits', 'if (free || !edits', 'the snap switch is ignored while dragging'),
-  M('sel-file-snap', S, ' || !edits.isAdded(drag.id)) return raw;', ') return raw;', 'elements of the file snap too'),
-  M('sel-self-target', S, 'madeHere().filter((id) => id !== drag.id)', 'madeHere()', 'an element snaps to its own lines (and so never moves off them)'),
+  M('sel-file-snap', S, 'if (free || !snapOn || !edits) return raw;', 'if (free || !snapOn || !edits || !edits.isAdded || !edits.isAdded(drag.id)) return raw;', 'Native N1 reverted: elements of the file do not snap (only elements made in the preview)'),
+  M('sel-self-target', S, 'snapIds().filter((id) => id !== drag.id)', 'snapIds()', 'an element snaps to its own lines (and so never moves off them)'),
   M('sel-sign', S, '{ dx: raw.dx + s.dx, dy: raw.dy + s.dy }, drag.from) : raw;', '{ dx: raw.dx - s.dx, dy: raw.dy - s.dy }, drag.from) : raw;', 'the snap is applied the wrong way'),
   M('sel-nosnap', S, 'const out = s.dx || s.dy ? clampOffset(', 'const out = false ? clampOffset(', 'the snap is computed but never applied'),
   M('sel-guides-raw', S, 'drawGuides(guidesFor(boxAt(drag.id, out), targets, slideBox()));', 'drawGuides(guidesFor(boxAt(drag.id, raw), targets, slideBox()));', 'the guides are those of the unsnapped position'),
@@ -92,14 +94,14 @@ const MUTATIONS = [
   M('box-size', S, 'r ? r.w : W.w / E, r ? r.h : W.h / E, W.rot || 0);', 'W.w / E, W.h / E, W.rot || 0);', 'a resized element is measured at its file size'),
   M('box-shift', S, 'W.cx / E + (r ? r.tx : 0) + off.dx', 'W.cx / E + off.dx', 'a resized element is measured without its resize shift'),
   M('box-offset', S, 'W.cy / E + (r ? r.ty : 0) + off.dy', 'W.cy / E + (r ? r.ty : 0)', 'an element is measured without its move'),
-  M('box-rot', S, 'W.w / E, r ? r.h : W.h / E, W.rot || 0);', 'W.w / E, r ? r.h : W.h / E, 0);', 'rotation is ignored (EQUIVALENT: elements made in the preview are never turned)'),
-  M('al-added', S, "if (!edits.isAdded(selected)) return { ok: false, reason: 'not-added' };", '', 'an element of the file can be aligned'),
-  M('al-busy', S, "if (!edits.isAdded(selected)) return { ok: false, reason: 'not-added' };\n    if (drag) return { ok: false, reason: 'busy' };", "if (!edits.isAdded(selected)) return { ok: false, reason: 'not-added' };", 'align works during a drag'),
+  M('box-rot', S, 'W.w / E, r ? r.h : W.h / E, W.rot || 0);', 'W.w / E, r ? r.h : W.h / E, 0);', 'rotation is ignored: an original rotated element is aligned by its unturned frame'),
+  M('al-added', S, "if (selected == null) return { ok: false, reason: 'nothing-selected' };", "if (selected == null) return { ok: false, reason: 'nothing-selected' };\n    if (!edits.isAdded(selected)) return { ok: false, reason: 'not-added' };", 'Native N1 reverted: an element of the file cannot be aligned'),
+  M('al-busy', S, "if (drag) return { ok: false, reason: 'busy' };\n    const id = selected;", 'const id = selected;', 'align works during a drag'),
   M('al-nothing', S, "if (selected == null) return { ok: false, reason: 'nothing-selected' };", '', 'align with nothing selected throws'),
   M('al-mode', S, "if (!ALIGN_MODES.includes(mode)) return { ok: false, reason: 'bad-mode' };", '', 'an unknown mode is not refused by the controller'),
   M('al-offset', S, 'dx: o.dx + sh.dx, dy: o.dy + sh.dy }]);', 'dx: sh.dx, dy: sh.dy }]);', 'the shift is applied to a fresh offset, losing the earlier move'),
   M('al-unchanged', S, 'if (Math.abs(sh.dx) <= SNAP_EPS && Math.abs(sh.dy) <= SNAP_EPS) return', 'if (false) return', 'an already aligned element is committed again'),
-  M('al-end-edit', S, "const id = selected; endEdit('align');", 'const id = selected;', 'a text box being edited is not taken out of edit mode (EQUIVALENT while the edit survives a move)'),
+  M('al-end-edit', S, "const id = selected; const made = edits.isAdded(id); endEdit('align');", 'const id = selected; const made = edits.isAdded(id);', 'a text box being edited is not taken out of edit mode (EQUIVALENT while the edit survives a move)'),
   M('dist-busy', S, "if (drag) return { ok: false, reason: 'busy' };\n    if (axis !== 'horizontal'", "if (axis !== 'horizontal'", 'distribute works during a drag'),
   M('dist-axis', S, "if (axis !== 'horizontal' && axis !== 'vertical') return { ok: false, reason: 'bad-axis' };", '', 'an unknown axis is not refused by the controller (EQUIVALENT: the model refuses it with the same result)'),
   M('dist-few', S, "if (madeHere().length < 3) return { ok: false, reason: 'few' };", "if (madeHere().length < 2) return { ok: false, reason: 'few' };", 'two elements pass the controller\'s check (EQUIVALENT: the model refuses them as well)'),
@@ -111,29 +113,41 @@ const MUTATIONS = [
   M('ap-rollback-draw', S, 'edits.commit(scene, d.id, d.was.dx, d.was.dy); setOffset(d.id, d.was); }', 'edits.commit(scene, d.id, d.was.dx, d.was.dy); }', 'a rolled-back move stays drawn'),
   M('ap-rollback-state', S, 'edits.commit(scene, d.id, d.was.dx, d.was.dy); setOffset(d.id, d.was); }', 'setOffset(d.id, d.was); }', 'a rolled-back move stays in the edit-state'),
   M('ap-refused', S, "if (!r.ok) { for (const d of done.reverse())", "if (false) { for (const d of done.reverse())", 'a refusal by the edit-state is not noticed'),
+  // --- Native N1: original elements
+  M('n1-targets-made', S, 'const snapIds = () => [...handle.nodes.keys()].filter((id) => selectable(scene, handle, id));', 'const snapIds = () => [...handle.nodes.keys()].filter((id) => selectable(scene, handle, id) && edits && edits.isAdded && edits.isAdded(id));', 'only elements made in the preview are snap targets'),
+  M('n1-targets-native', S, 'const snapIds = () => [...handle.nodes.keys()].filter((id) => selectable(scene, handle, id));', 'const snapIds = () => [...handle.nodes.keys()].filter((id) => selectable(scene, handle, id) && !(edits && edits.isAdded && edits.isAdded(id)));', 'only original elements are snap targets'),
+  M('n1-targets-inert', S, 'const snapIds = () => [...handle.nodes.keys()].filter((id) => selectable(scene, handle, id));', 'const snapIds = () => [...handle.nodes.keys()];', 'master / layout shapes, groups and hidden elements are snap targets too'),
+  M('n1-subject-native-only', S, 'if (free || !snapOn || !edits) return raw;', 'if (free || !snapOn || !edits || (edits.isAdded && edits.isAdded(drag.id))) return raw;', 'elements made in the preview do not snap (only original ones)'),
+  M('n1-gone-native', S, '(made && !edits.isAdded(id))', '!edits.isAdded(id)', 'aligning an original element reports it as gone and does nothing'),
+  M('n1-gone-scene', S, '!scene.byId.has(id) || (made', '(made', 'a selected element missing from the scene is not noticed (EQUIVALENT: the selection always holds an element of the scene)'),
+  M('n1-count', S, 'get selectableCount() { return snapIds().length; },', 'get selectableCount() { return 0; },', 'the controller reports no original element to align'),
+  M('n1-count-all', S, 'get selectableCount() { return snapIds().length; },', 'get selectableCount() { return handle.nodes.size; },', 'the count includes master / layout shapes and hidden elements'),
+  M('n1-distribute-all', S, "const madeHere = () => (edits && edits.layerOrder && edits.isAdded ? edits.layerOrder(scene.part).filter((id) => s", "const madeHere = () => (edits && edits.layerOrder && edits.isAdded ? [...handle.nodes.keys()].filter((id) => selectable(scene, handle, id)).filter((id) => s", 'Distribute also moves the original elements (not part of N1)'),
+  M('p-hidden-total', P, 'el.hidden = count === 0 && total === 0;', 'el.hidden = count === 0;', 'Native N1 reverted: the panel is hidden on a slide with only original elements'),
+  M('p-total-parse', P, 'total = state && Number.isInteger(state.total) && state.total > 0 ? state.total : 0;', 'total = 0;', 'the panel ignores the number of original elements'),
   // --- the page
   M('r-handoff', R, 'edits, snap: snapOn,', 'edits,', 'a redraw forgets the Snap switch'),
-  M('r-sync-snap', R, 'count: edits.layerOrder(parsed.slides[i].part).length, snap: snapOn });', 'count: edits.layerOrder(parsed.slides[i].part).length, snap: true });', 'the Snap button does not show the switch'),
-  M('r-canalign', R, 'canAlign: !!(selected && edits.isAdded(selected))', 'canAlign: !!selected', 'the align buttons are on for an element of the file'),
-  M('r-count', R, 'count: edits.layerOrder(parsed.slides[i].part).length,', 'count: edits.layerOrder(parsed.slides[i].part).length + 1,', 'the panel counts one element too many'),
+  M('r-sync-snap', R, 'total: sel ? sel.selectableCount : 0, snap: snapOn });', 'total: sel ? sel.selectableCount : 0, snap: true });', 'the Snap button does not show the switch'),
+  M('r-canalign', R, 'canAlign: !!selected,', 'canAlign: !!(selected && edits.isAdded(selected)),', 'Native N1 reverted: the align buttons are off for an element of the file'),
+  M('r-count', R, 'count: edits.layerOrder(parsed.slides[i].part).length, total:', 'count: edits.layerOrder(parsed.slides[i].part).length + 1, total:', 'the panel counts one element too many'),
   M('r-note', R, '`${w[0]} ${q} ${w[1]} (preview only: not saved).`', '`${w[0]} ${q} ${w[1]}.`', 'the status line loses "preview only: not saved"'),
   M('r-already', R, '`${name ? q : \'The element\'} is already ${w[2]}.`', '`${w[0]} ${q} ${w[1]} (preview only: not saved).`', 'an element already in place is reported as moved'),
   M('r-nomsg', R, "r.reason === 'no-room' ?", "r.reason === 'no-room-x' ?", 'the no-room refusal is reported with the generic message'),
-  M('r-file-refuse', R, "if (!edits.isAdded(id)) return refuse('The elements of the file cannot be aligned (only elements added in the preview can)');", '', 'the page gives no message for a file element (EQUIVALENT: its buttons are off, the controller refuses it)'),
+  M('r-total', R, 'total: sel ? sel.selectableCount : 0,', 'total: 0,', 'Native N1: the page does not tell the panel about the original elements (the panel stays hidden on a slide with only those)'),
   M('r-setenabled', R, 'layers.setEnabled(!off); align.setEnabled(!off);', 'layers.setEnabled(!off);', 'the panel stays on while a slide is being drawn'),
   M('r-clear', R, 'layers.clear(); align.clear(); layersFor = -1; }', 'layers.clear(); layersFor = -1; }', 'the panel keeps the old slide\'s state while another is drawn'),
   M('r-snap-toggle', R, 'snapOn = !!on; sel?.setSnap(snapOn);', 'snapOn = !!on;', 'the Snap button does not reach the running controller'),
   // --- the panel
   M('p-align-off', P, 'for (const b of aBtns) b.disabled = !(enabled && canAlign);', 'for (const b of aBtns) b.disabled = !enabled;', 'the align buttons are on with no (or a file) element selected'),
   M('p-dist-three', P, 'for (const b of dBtns) b.disabled = !(enabled && count >= 3);', 'for (const b of dBtns) b.disabled = !(enabled && count >= 2);', 'distribute is on with two elements'),
-  M('p-hidden', P, 'el.hidden = count === 0;', 'el.hidden = false;', 'the panel shows on a slide with nothing to align'),
+  M('p-hidden', P, 'el.hidden = count === 0 && total === 0;', 'el.hidden = false;', 'the panel shows on a slide with nothing to align'),
   M('p-snap-click', P, 'onclick: () => { if (!disposed) onSnap(!snap); }', 'onclick: () => { if (!disposed) onSnap(snap); }', 'the Snap button does not toggle'),
   M('p-pressed', P, "snapBtn.setAttribute('aria-pressed', String(snap));", '', 'the Snap button does not announce its state'),
   M('p-stop-keys', P, "if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation();", '', 'keys typed in the panel reach the dialog'),
   M('p-mode-map', P, "['hcenter', 'Center Horizontally', 'align-hcenter'", "['vcenter', 'Center Horizontally', 'align-hcenter'", 'Center Horizontally asks for a vertical centre'),
   M('p-label', P, "['right', 'Align Right', 'align-right'", "['right', 'Right', 'align-right'", 'a button loses its name'),
   M('p-disabled-click', P, 'onclick: () => { if (enabled && canAlign && !disposed) onAlign(mode); }', 'onclick: () => { onAlign(mode); }', 'a click on an off align button is forwarded (EQUIVALENT: a disabled button gets no click)'),
-  M('p-count-text', P, "count === 1 ? '1 element' : `${count} elements`", '`${count} elements`', '"1 elements"'),
+  M('p-count-text', P, "count === 0 ? '' : `${count} added`", "count === 0 ? '' : `${count + 1} added`", 'the label counts one element too many'),
   // --- the stylesheets
   M('c-hidden', C, '.sf-align[hidden] { display: none; }', '', 'a hidden panel is still shown'),
   M('c-touch', C, '@media (pointer: coarse) { .sf-align .btn { min-height: 40px; } }', '@media (pointer: coarse) { .sf-align .btn { min-height: 20px; } }', 'touch buttons are small'),
@@ -163,6 +177,7 @@ async function worker() {
       const f = path.join(dir, m.file); const src = readFileSync(f, 'utf8'); const n = src.split(m.from).length - 1;
       if (n !== 1) { results.push({ ...m, status: `BAD MUTATION (the text occurs ${n} times)` }); console.log(`${m.id.padEnd(20)} BAD MUTATION (${n} times)`); continue; }
       writeFileSync(f, src.replace(m.from, () => m.to));
+      if (noStatic) { const t = path.join(dir, 'tests/align.mjs'); const a = readFileSync(t, 'utf8'); const i = a.indexOf("section('static guards"); const j = a.indexOf("section('the real controller in the page"); writeFileSync(t, a.slice(0, i) + a.slice(i, j).replace(/\n  ok\(/g, '\n  void(') + a.slice(j)); }
       const r = await run(dir, 'tests/align.mjs'); const first = (r.out.match(/^FAIL\s+(.*)$/m) || [])[1];
       const status = r.code !== 0 ? `killed by align (${first ? first.slice(0, 90) : 'crash / timeout'})` : 'SURVIVED';
       results.push({ ...m, status }); console.log(`${m.id.padEnd(20)} ${status}`);

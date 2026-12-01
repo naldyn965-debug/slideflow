@@ -75,13 +75,17 @@
 // ORIGINAL text DOM is put back; the draft is kept (handed to edits.commitText, the text box drawn again from the edit-state) on every exit except Escape, a structure violation and reset(), and is drawn again
 // with the slide on every redraw, like the moves and resizes. Never written to the scene or the XML; this file asks text-edit.js, it does not touch the text itself.
 //
-// ALIGNMENT & SNAP (Phase 3.2.7-F). Only for the elements made in the preview (edits.isAdded(id): text boxes, shapes, icons); an element of the file is dragged exactly as before (no snapping, no guides) and is never aligned.
-//   - Snap: while such an element is MOVED (not resized), its left / centre / right and top / middle / bottom lines snap onto the lines of the slide (edges and centre) and of the other elements made on the slide
-//     when one is within SNAP_PX screen pixels (so a few points at any zoom); magenta guides (`.sf-guides`, pointer-transparent, removed when the drag ends) show every line it now lies on. The snapped offset is worked
-//     out again from the pointer on every move (js/model/align.js has no memory), so the element is never held back: past the threshold it is exactly under the pointer. Holding Alt (live, also pressed or released mid-drag),
-//     the `snap` option / setSnap(false) and every cancel path (Escape, pointercancel, ...) switch it off or undo it. The result is committed through the same move commit as any drag.
-//   - align(mode) / distribute(axis): put the selected element on the slide's left / centre / right / top / middle / bottom, or give the elements made on this slide equal gaps. They measure the frames as drawn (boxAt),
-//     ask js/model/align.js for the shifts and apply them through the SAME offsets and the SAME edits.commit as a drag (setOffset + commit; all or nothing), so rendering, selection, layers and edit-state cannot disagree.
+// ALIGNMENT & SNAP (Phase 3.2.7-F; extended to the elements of the file by Native N1). The elements of the file (original PPTX elements) and the elements made in the preview (edits.isAdded(id): text boxes, shapes, icons)
+//   are treated the same way: any element this controller can select can be snapped, aligned and be a snap target. Nothing is written to the Scene Model or the XML: a snap or an align is just a move.
+//   - Snap: while an element is MOVED (not resized), its left / centre / right and top / middle / bottom lines snap onto the lines of the slide (edges and centre) and of every OTHER selectable element of the slide, original or
+//     made in the preview, when one is within SNAP_PX screen pixels (so a few points at any zoom); magenta guides (`.sf-guides`, pointer-transparent, removed when the drag ends) show every line it now lies on. The snapped
+//     offset is worked out again from the pointer on every move (js/model/align.js has no memory), so the element is never held back: past the threshold it is exactly under the pointer. Holding Alt (live, also pressed or
+//     released mid-drag), the `snap` option / setSnap(false) and every cancel path (Escape, pointercancel, ...) switch it off or undo it. The result is committed through the same move commit as any drag. Snap targets are
+//     exactly the elements `selectable()` lets through: master / layout elements (inert), groups (their children are the targets), hidden elements and undrawn alternates are never targets. Snapping needs an `edits` option, as the commit does.
+//   - align(mode): put the selected element (original or made in the preview) on the slide's left / centre / right / top / middle / bottom. It measures the frame as drawn (boxAt: the file frame + a committed resize + the preview
+//     offset, enclosed, so a rotated element is aligned by the box that encloses it), asks js/model/align.js for the shift and applies it through the SAME offsets and the SAME edits.commit as a drag (setOffset + commit; all or
+//     nothing), so rendering, selection, layers and edit-state cannot disagree. An original element's move is the edit-state's ordinary move record (converted to its parent group's coordinates), never an XML change.
+//   - distribute(axis): equal gaps between the elements MADE IN THE PREVIEW on this slide only (unchanged, not part of Native N1: the original elements are not moved by it).
 // STYLES (Phase 3.2.6-C). With an `edits` option this controller is the one place that connects the edit-state's style records (3.2.6-A) to the renderer's handle.setStyle (3.2.6-B): it asks the edit-state what a record is
 // and asks the renderer to draw it, and decides neither. Nothing is written to the scene or the XML, nothing is exported, there is no control and no undo (all later stages).
 //   - style(id, patch) (async) commits the patch to the edit-state (commitStyle) and draws the element's record; it resolves to the commit's result plus { drawn, stale }. A commit that is refused or changes nothing draws nothing.
@@ -376,6 +380,8 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
   }
   /** Ids of the elements made in the preview on this slide that are drawn, in stacking order (lowest first); none without an edit-state. */
   const madeHere = () => (edits && edits.layerOrder && edits.isAdded ? edits.layerOrder(scene.part).filter((id) => selectable(scene, handle, id)) : []);
+  /** Ids of every element of this slide that can be snapped to (Native N1): all the drawn, selectable elements, original or made in the preview (the same `selectable()` rule as selection: no master / layout shape, no group, nothing hidden). */
+  const snapIds = () => [...handle.nodes.keys()].filter((id) => selectable(scene, handle, id));
   const slideBox = () => ({ w: scene.width / E, h: scene.height / E });
   function guidesOff() { guideEl?.remove(); guideEl = null; }
   function drawGuides(list) {
@@ -388,13 +394,13 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
       return n;
     }));
   }
-  /** The offset a move of the dragged element ends at once snapping is applied to `raw` (the offset the pointer asks for, already clamped), and the guides drawn for it. Nothing snaps for an element of the file, with snapping off,
-   *  with Alt held (`free`), or for a slide with no size; the threshold is SNAP_PX screen pixels. */
+  /** The offset a move of the dragged element (original or made in the preview) ends at once snapping is applied to `raw` (the offset the pointer asks for, already clamped), and the guides drawn for it. Nothing snaps with snapping
+   *  off, with Alt held (`free`), without an edit-state, or for a slide with no size; the targets are the slide and every other selectable element (snapIds); the threshold is SNAP_PX screen pixels. */
   function snapped(raw, free, type) {
     guidesOff();
-    if (free || !snapOn || !edits || !edits.isAdded || !edits.isAdded(drag.id)) return raw;
+    if (free || !snapOn || !edits) return raw;
     const r = root.getBoundingClientRect(); const u = r.width / (scene.width / E); if (!(u > 0)) return raw;
-    const targets = madeHere().filter((id) => id !== drag.id).map((id) => ({ id, box: boxAt(id) })).filter((t) => t.box);
+    const targets = snapIds().filter((id) => id !== drag.id).map((id) => ({ id, box: boxAt(id) })).filter((t) => t.box);
     const box = boxAt(drag.id, raw); if (!box) return raw;
     const s = snapMove(box, targets, slideBox(), (SNAP_PX[type] || SNAP_PX.mouse) / u);
     const out = s.dx || s.dy ? clampOffset(drag.id, { dx: raw.dx + s.dx, dy: raw.dy + s.dy }, drag.from) : raw;
@@ -411,16 +417,15 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     }
     return { ok: true };
   }
-  /** Align the selected element made in the preview to the slide: mode = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'. Returns { ok: true, changed, id, mode, dx, dy (slide points) } or { ok: false, reason }
-   *  with nothing changed: 'bad-mode', 'no-edit-state', 'nothing-selected', 'not-added' (an element of the file is never moved by this), 'busy' (a drag is in progress), 'gone' (a text box that held no text was removed), 'refused'. */
+  /** Align the selected element (original or made in the preview) to the slide: mode = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'. Returns { ok: true, changed, id, mode, dx, dy (slide points) } or { ok: false, reason }
+   *  with nothing changed: 'bad-mode', 'no-edit-state', 'nothing-selected', 'busy' (a drag is in progress), 'gone' (a text box made in the preview that held no text was removed), 'refused' (the edit-state or the maths said no). */
   function alignSelected(mode) {
     if (!ALIGN_MODES.includes(mode)) return { ok: false, reason: 'bad-mode' };
     if (!edits || !edits.isAdded || !edits.commit) return { ok: false, reason: 'no-edit-state' };
     if (selected == null) return { ok: false, reason: 'nothing-selected' };
-    if (!edits.isAdded(selected)) return { ok: false, reason: 'not-added' };
     if (drag) return { ok: false, reason: 'busy' };
-    const id = selected; endEdit('align'); // (a text box being edited keeps its draft; one that never got text is removed by the page, so it may be gone)
-    if (selected !== id || !scene.byId.has(id) || !edits.isAdded(id)) return { ok: false, reason: 'gone' };
+    const id = selected; const made = edits.isAdded(id); endEdit('align'); // (a text box being edited keeps its draft; a new one that never got text is removed by the page, so it may be gone)
+    if (selected !== id || !scene.byId.has(id) || (made && !edits.isAdded(id))) return { ok: false, reason: 'gone' };
     const box = boxAt(id); const sh = box && alignShift(box, mode, scene.width / E, scene.height / E); if (!sh) return { ok: false, reason: 'refused' };
     if (Math.abs(sh.dx) <= SNAP_EPS && Math.abs(sh.dy) <= SNAP_EPS) return { ok: true, changed: false, id, mode, dx: 0, dy: 0 };
     const o = offsetOf(id); const r = applyOffsets([{ id, dx: o.dx + sh.dx, dy: o.dy + sh.dy }]);
@@ -634,8 +639,10 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     reset() { endEdit('reset'); finishDrag(false); if (edits) { if (edits.discardStyle && edits.stylesForSlide) for (const m of edits.stylesForSlide(scene.part)) { edits.discardStyle(m.id); drawStyle(m.id); } let t = false; for (const m of edits.textsForSlide(scene.part)) { edits.discardText(m.id); handle.setText?.(m.id, scene.byId.get(m.id).text, false); t = true; } if (t) handle.fitText(); } for (const id of [...sizes.keys()]) { setSize(id, null); edits?.discardResize(id); } for (const id of [...offsets.keys()]) { setOffset(id, ZERO); edits?.discard(id); } },
     /** The size of an element as drawn, in slide points: { w, h } and { dw, dh } against the file ({ dw: 0, dh: 0 } when it has not been resized). With an `edits` option a completed resize is in the edit-state too. */
     size(id) { return sizeInfo(id); },
-    /** Phase 3.2.7-F: align the selected element made in the preview to the slide ('left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'): see alignSelected(). */
+    /** Phase 3.2.7-F / Native N1: align the selected element (original or made in the preview) to the slide ('left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'): see alignSelected(). */
     align: alignSelected,
+    /** Native N1: how many elements of this slide can be selected, aligned and snapped to (original and made in the preview): the page shows its Align panel when this is not 0. */
+    get selectableCount() { return snapIds().length; },
     /** Phase 3.2.7-F: equal gaps between the elements made in the preview on this slide, 'horizontal' or 'vertical': see distributeMade(). */
     distribute: distributeMade,
     /** Phase 3.2.7-F: whether a move snaps (the host's switch; Alt held during a drag overrides it). */

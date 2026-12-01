@@ -1,12 +1,17 @@
-// Phase 3.2.7-F tests: Alignment & Snap for the elements made in the preview (text boxes, shapes, icons). Run: node tests/align.mjs
+// Phase 3.2.7-F tests: Alignment & Snap for the elements made in the preview (text boxes, shapes, icons); Native N1 extends them to the original elements of the PPTX. Run: node tests/align.mjs
 // Same setup as tests/layers.mjs: headless Chromium (playwright) against the app served with the real vercel.json headers (CSP enforced).
 // Fixture: tests/fixtures/p321-selection.pptx (960 x 540 pt slide, three slides: the harness draws it at 960 px, so 1 pt = 1 px; the dialog draws it at about 0.575).
+// Native N1: elements of the file now snap and are snap targets, so the checks of 3.2.7-F that measure the elements MADE IN THE PREVIEW against the slide and against each other run on a copy of the same fixture whose slides have no
+// element of their own (BARE, built below: same master, layouts and slide size; only the shapes of the three slides are removed), which keeps every one of those assertions exactly as it was. The Native N1 checks use the real fixture.
 // Parts: (1) js/model/align.js in Node (align, distribute, snap, guides; a randomised run against brute force); (2) static guards; (3) the real controller in the page with synthetic pointer events (snap to the slide and to other
-// elements, the pixel threshold, Alt, the switch, file elements untouched, cancel paths, align / distribute and their commit to the edit-state, redraw consistency, the PPTX untouched); (4) the real UI on a desktop screen with the real
+// elements, the pixel threshold, Alt, the switch, cancel paths, align / distribute and their commit to the edit-state, redraw consistency, the PPTX untouched); (3b) Native N1: the same for the ORIGINAL elements (snap subject and
+// snap target, align, groups, rotation, resize, master / layout and hidden elements are no targets, a randomised run against a brute-force oracle, the PPTX untouched); (4) the real UI on a desktop screen with the real
 // mouse and keyboard; (5) a phone (touch); (6) page health.
 import { chromium } from 'playwright';
 import http from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, existsSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -29,6 +34,20 @@ const ok = (c, msg, extra) => { if (c) { pass++; console.log('  ok   ' + msg); }
 const section = (t) => console.log('\n# ' + t);
 const near = (a, b, e) => Math.abs(a - b) <= e;
 const SEL = path.join(ROOT, 'tests/fixtures/p321-selection.pptx');
+const DECOR = path.join(ROOT, 'tests/fixtures/p31-template-decor.pptx');
+// BARE: the selection fixture without the shapes of its slides (a copy in the temp folder; nothing in the repository is written). jszip.min.js is UMD: load it the way tests/harness.mjs does.
+const JSZipN = (() => { const mod = { exports: {} }; new Function('module', 'exports', readFileSync(path.join(ROOT, 'vendor/jszip.min.js'), 'utf8'))(mod, mod.exports); return mod.exports; })();
+const BARE = await (async () => {
+  const z = await JSZipN.loadAsync(readFileSync(SEL)); let stripped = 0;
+  for (const n of Object.keys(z.files)) {
+    if (!/^ppt\/slides\/slide\d+\.xml$/.test(n)) continue;
+    const x = await z.file(n).async('string');
+    const y = x.replace(/(<p:spTree>[\s\S]*?<\/p:nvGrpSpPr>\s*(?:<p:grpSpPr\s*\/>|<p:grpSpPr[\s>][\s\S]*?<\/p:grpSpPr>))[\s\S]*?(<\/p:spTree>)/, '$1$2');
+    if (y !== x) stripped++; z.file(n, y);
+  }
+  if (stripped !== 3) throw new Error('test setup: the bare copy of the fixture should have three stripped slides, got ' + stripped);
+  const f = path.join(mkdtempSync(path.join(tmpdir(), 'sf-bare-')), 'p321-bare.pptx'); writeFileSync(f, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' })); return f;
+})();
 const b64 = (f) => readFileSync(f).toString('base64');
 const read = (f) => readFileSync(path.join(ROOT, f), 'utf8');
 const imp = (f) => import(pathToFileURL(path.join(ROOT, f)).href);
@@ -170,9 +189,12 @@ section('static guards: one implementation, the drag system reused, nothing dupl
   const apply = sl.split('function applyOffsets(list) {')[1].split('\n  }\n')[0]; const alignFn = sl.split('function alignSelected(mode) {')[1].split('\n  }\n')[0]; const distFn = sl.split('function distributeMade(axis) {')[1].split('\n  }\n')[0];
   ok(/edits\.commit\(scene, x\.id, x\.dx, x\.dy\)/.test(apply) && /setOffset\(x\.id/.test(apply) && !/edits\.(?!commit\()/.test(apply.replace(/edits\.commit\(scene, d\.id/g, 'edits.commit(')) && (sl.match(/edits\.commit\(/g) || []).length === 3, 'a move made by align or distribute goes through the drag\'s own setOffset and the edit-state\'s own move commit (applyOffsets: 3 commits in the file: a drag, an offset, a rollback)');
   ok(/applyOffsets\(/.test(alignFn) && /applyOffsets\(/.test(distFn) && !/setOffset\(|edits\.commit\(/.test(alignFn) && !/setOffset\(|edits\.commit\(/.test(distFn), 'align and distribute both move through applyOffsets only');
-  ok(alignFn.indexOf('edits.isAdded(selected)') > 0 && alignFn.indexOf('edits.isAdded(selected)') < alignFn.indexOf('applyOffsets('), 'align refuses an element of the file before anything is measured or moved');
-  ok(/function snapped\([^)]*\) \{[\s\S]*?edits\.isAdded\(drag\.id\)/.test(sl) && /if \(free \|\| !snapOn \|\| !edits \|\| !edits\.isAdded/.test(sl), 'a drag snaps only for an element made in the preview, only with snapping on, only without Alt');
-  ok(/madeHere = \(\) => \(edits && edits\.layerOrder && edits\.isAdded \? edits\.layerOrder\(scene\.part\)/.test(sl) && /targets = madeHere\(\)\.filter\(\(id\) => id !== drag\.id\)/.test(sl), 'the snap targets are the OTHER elements made on this slide (never the elements of the file)');
+  const snapFn = sl.split('function snapped(raw, free, type) {')[1].split('\n  }\n')[0];
+  ok(!/not-added/.test(sl) && !/not-added/.test(rd) && /const made = edits\.isAdded\(id\);/.test(alignFn) && /made && !edits\.isAdded\(id\)/.test(alignFn) && (alignFn.match(/isAdded/g) || []).length === 3, 'Native N1: align no longer refuses an element of the file (no `not-added` reason is left); the only isAdded left in it is the "gone" test of a text box made in the preview');
+  ok(/if \(free \|\| !snapOn \|\| !edits\) return raw;/.test(snapFn) && !/isAdded|madeHere/.test(snapFn), 'Native N1: a drag snaps for any element (original or made), only with snapping on, only without Alt, only with an edit-state: the snap code asks nothing about where the element came from');
+  ok(/const snapIds = \(\) => \[\.\.\.handle\.nodes\.keys\(\)\]\.filter\(\(id\) => selectable\(scene, handle, id\)\);/.test(sl) && /targets = snapIds\(\)\.filter\(\(id\) => id !== drag\.id\)/.test(snapFn), 'Native N1: the snap targets are the OTHER elements `selectable()` lets through (original or made): the one rule that decides what can be selected also decides what can be snapped to');
+  ok(/madeHere = \(\) => \(edits && edits\.layerOrder && edits\.isAdded \? edits\.layerOrder\(scene\.part\)/.test(sl) && /madeHere\(\)/.test(distFn) && !/snapIds/.test(distFn) && (sl.match(/snapIds\(\)/g) || []).length === 2, 'distribute is unchanged: it still acts on the elements made in the preview only (madeHere); snapIds() is used by the snap and by the page\'s count, nowhere else');
+  ok(/get selectableCount\(\) \{ return snapIds\(\)\.length; \}/.test(sl) && /total: sel \? sel\.selectableCount : 0/.test(rd) && /canAlign: !!selected/.test(rd), 'the page asks the controller how many elements can be aligned and enables the six buttons for any selected element');
   const fin = sl.split('function finishDrag(keep) {')[1].split('\n  }\n')[0]; const disp = sl.split('dispose() {')[1];
   ok(/guidesOff\(\)/.test(fin) && /document\.removeEventListener\('keydown', onAlt, true\); document\.removeEventListener\('keyup', onAlt, true\)/.test(fin) && /guidesOff\(\)/.test(disp), 'the guides and the Alt listeners are taken off when a drag ends (any way it ends) and when the controller is disposed');
   ok(/pointer-events: none/.test(read('css/render.css').split('.sf-guides {')[1].split('}')[0]) && /\.sf-guide \{[^}]*pointer-events: none/.test(read('css/render.css')) && /aria-hidden', 'true'\)/.test(sl.split('function drawGuides')[1].split('function snapped')[0]), 'the guides are inert (pointer-events none) and hidden from assistive technology');
@@ -200,16 +222,16 @@ await page.waitForFunction(() => !!globalThis.JSZip);
 
 section('the real controller in the page (synthetic pointer events, 1 pt = 1 px): snapping');
 // A harness in the page: the deck, an edit-state, a drawn slide and a controller; `__A.place(id, l, t)` commits a move that puts an element's top-left corner at (l, t) and draws again.
-await page.evaluate(async (b64) => {
-  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const parser = await import('/js/pptx/parser.js'); const parsed = await parser.parsePptx(bytes);
+await page.evaluate(async (decks) => {
+  const load = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const parser = await import('/js/pptx/parser.js'); const parsed = await parser.parsePptx(load(decks.full)); const parsedBare = await parser.parsePptx(load(decks.bare)); const parsedDecor = await parser.parsePptx(load(decks.decor));
   const scene = await import('/js/model/scene.js'); const emod = await import('/js/model/edit-state.js'); const rn = await import('/js/render/render.js'); const sel = await import('/js/render/selection.js');
-  const E = 12700; const A = { parsed, emod, sel, E }; globalThis.__A = A;
+  const E = 12700; const A = { parsed, emod, sel, E, P: parsed }; globalThis.__A = A;
   const sha = async (u8) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', u8))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  A.zipKey = async () => { const out = []; for (const n of Object.keys(parsed.zip.files).sort()) { const f = parsed.zip.files[n]; out.push(`${n}:${f.dir ? 'dir' : await sha(await f.async('uint8array'))}`); } return out.join('|'); };
+  A.zipKey = async () => { const out = []; for (const n of Object.keys(A.P.zip.files).sort()) { const f = A.P.zip.files[n]; out.push(`${n}:${f.dir ? 'dir' : await sha(await f.async('uint8array'))}`); } return out.join('|'); };
   A.host = document.createElement('div'); A.host.style.cssText = 'position:fixed;left:0;top:0;width:960px;z-index:99999;background:#888'; document.body.append(A.host);
-  A.reset = async (opts = {}) => { A.ctl?.dispose(); A.es = emod.createEditState(); A.opts = opts; A.slide = opts.slide || 0; A.part = parsed.slides[A.slide].part; await A.draw(); return true; };
-  A.draw = async () => { A.ctl?.dispose(); A.sc = await scene.buildScene(parsed, A.slide, { added: A.es.addedFor(A.part) }); A.host.replaceChildren(); A.h = await rn.renderSlide(A.sc, A.host, { width: 960 }); A.ctl = sel.attachSelection(A.h, A.sc, { edits: A.es, ...(A.opts.snap === undefined ? {} : { snap: A.opts.snap }), onMove: (m) => A.moves.push(m) }); await A.ctl.ready; return true; };
+  A.reset = async (opts = {}) => { A.ctl?.dispose(); A.es = emod.createEditState(); A.opts = opts; A.P = opts.deck === 'decor' ? parsedDecor : opts.bare ? parsedBare : parsed; A.slide = opts.slide || 0; A.part = A.P.slides[A.slide].part; await A.draw(); return true; }; // (bare: the same deck without the shapes of its slides; deck: 'decor': a deck with master / layout decoration)
+  A.draw = async () => { A.ctl?.dispose(); A.sc = await scene.buildScene(A.P, A.slide, { added: A.es.addedFor(A.part) }); A.host.replaceChildren(); A.h = await rn.renderSlide(A.sc, A.host, { width: 960 }); A.ctl = sel.attachSelection(A.h, A.sc, { edits: A.es, ...(A.opts.snap === undefined ? {} : { snap: A.opts.snap }), onMove: (m) => A.moves.push(m) }); await A.ctl.ready; return true; };
   A.moves = [];
   A.R = () => A.h.root.getBoundingClientRect();
   A.ev = (type, x, y, o = {}) => A.h.root.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse', isPrimary: true, pointerId: 1, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: A.R().left + x, clientY: A.R().top + y, ...o }));
@@ -227,11 +249,11 @@ await page.evaluate(async (b64) => {
     return { ...mid, end: A.box(id), endGuides: A.guides(), layerAfter: !!A.h.root.querySelector('.sf-guides'), off: A.ctl.offset(id), rec: A.es.get(id) };
   };
   return true;
-}, b64(SEL));
+}, { full: b64(SEL), bare: b64(BARE), decor: b64(DECOR) });
 const P = (fn, arg) => page.evaluate(fn, arg);
 
 {
-  await P(() => __A.reset());
+  await P(() => __A.reset({ bare: true }));
   const r = await P(async () => {
     const id = await __A.add('rect', 100, 100, 120, 60); const b0 = __A.box(id);
     // the centre of the rectangle is (160, 130): drag it so its centre comes within 3 px of the slide centre (480, 270) on x and 2 on y
@@ -246,9 +268,9 @@ const P = (fn, arg) => page.evaluate(fn, arg);
 }
 {
   const r = await P(async () => {
-    await __A.reset(); const id = await __A.add('rect', 300, 200, 100, 50); const out = {};
+    await __A.reset({ bare: true }); const id = await __A.add('rect', 300, 200, 100, 50); const out = {};
     for (const [name, dx, dy] of [['left', -297, 0], ['right', 560 + 3, 0], ['top', 0, -197], ['bottom', 0, 290 - 3]]) {
-      await __A.reset(); const q = await __A.add('rect', 300, 200, 100, 50); const m = __A.drag(q, dx, dy); out[name] = { m: m.end, g: m.guides, off: m.off, rec: m.rec, home: __A.es.getAdded(q) };
+      await __A.reset({ bare: true }); const q = await __A.add('rect', 300, 200, 100, 50); const m = __A.drag(q, dx, dy); out[name] = { m: m.end, g: m.guides, off: m.off, rec: m.rec, home: __A.es.getAdded(q) };
     }
     return out;
   });
@@ -260,14 +282,14 @@ const P = (fn, arg) => page.evaluate(fn, arg);
 }
 {
   const r = await P(async () => {
-    await __A.reset(); const a = await __A.add('rect', 100, 100, 200, 80); const b = await __A.add('ellipse', 500, 300, 100, 100);
+    await __A.reset({ bare: true }); const a = await __A.add('rect', 100, 100, 200, 80); const b = await __A.add('ellipse', 500, 300, 100, 100);
     const out = {};
     // left edge of b onto the left edge of a (x = 100) from 4 pt away; y far from everything
     out.l = __A.drag(b, -400 + 4, 50);
-    await __A.reset(); const a2 = await __A.add('rect', 100, 100, 200, 80); const b2 = await __A.add('ellipse', 500, 300, 100, 100);
+    await __A.reset({ bare: true }); const a2 = await __A.add('rect', 100, 100, 200, 80); const b2 = await __A.add('ellipse', 500, 300, 100, 100);
     // b's left edge onto a's RIGHT edge (x = 300) from 5 pt past it, centre-to-centre kept out of range
     out.r = __A.drag(b2, -200 + 5, 31);
-    await __A.reset(); const a3 = await __A.add('rect', 100, 100, 200, 80); const b3 = await __A.add('ellipse', 500, 300, 60, 60);
+    await __A.reset({ bare: true }); const a3 = await __A.add('rect', 100, 100, 200, 80); const b3 = await __A.add('ellipse', 500, 300, 60, 60);
     // b's centre (530, 330) onto a's centre line y = 140 and x = 200 from a few points away
     out.c = __A.drag(b3, 200 - 530 + 3, 140 - 330 - 2);
     return out;
@@ -278,14 +300,14 @@ const P = (fn, arg) => page.evaluate(fn, arg);
 }
 {
   const r = await P(async () => {
-    await __A.reset(); const a = await __A.add('rect', 100, 100, 200, 80); const b = await __A.add('rect', 500, 400, 100, 40);
+    await __A.reset({ bare: true }); const a = await __A.add('rect', 100, 100, 200, 80); const b = await __A.add('rect', 500, 400, 100, 40);
     const m = __A.drag(b, -400, -300 + 0); // top-left to (100, 100): shares a's left AND top edge
     const g = __A.h.root; return { m: m.guides, end: m.end, a: __A.box(a) };
   });
   ok(r.end.l === 100 && r.end.t === 100 && r.m.some((x) => x[0] === 'x' && x[1] === 100) && r.m.some((x) => x[0] === 'y' && x[1] === 100), 'both axes can snap to the same element at once; the other element did not move', r);
   // the guide's extent: a vertical guide between two elements runs from one to the other
   const q = await P(async () => {
-    await __A.reset(); const a = await __A.add('rect', 100, 50, 120, 60); const b = await __A.add('rect', 400, 400, 80, 40);
+    await __A.reset({ bare: true }); const a = await __A.add('rect', 100, 50, 120, 60); const b = await __A.add('rect', 400, 400, 80, 40);
     const m = __A.drag(b, -300 + 2, 0, { hold: true });
     const gl = [...__A.h.root.querySelectorAll('.sf-guide[data-axis="x"]')].find((g) => g.dataset.at === '100');
     const style = gl && gl.style.cssText; return { style, guides: m.guides };
@@ -297,12 +319,12 @@ const P = (fn, arg) => page.evaluate(fn, arg);
   // the pixel threshold: 6 px for a mouse (5.9 snaps, 6.5 does not), 8 for a pen, 10 for a finger; and nothing is sticky
   const r = await P(async () => {
     const out = {};
-    const tryAt = async (type, away) => { await __A.reset(); const id = await __A.add('rect', 300, 200, 100, 50); const m = __A.drag(id, -300 + away, 0, { pointerType: type }); return { l: m.end.l, away }; };
+    const tryAt = async (type, away) => { await __A.reset({ bare: true }); const id = await __A.add('rect', 300, 200, 100, 50); const m = __A.drag(id, -300 + away, 0, { pointerType: type }); return { l: m.end.l, away }; };
     out.mouse59 = await tryAt('mouse', 5.9); out.mouse65 = await tryAt('mouse', 6.5);
     out.pen79 = await tryAt('pen', 7.9); out.pen85 = await tryAt('pen', 8.5);
     out.touch99 = await tryAt('touch', 9.9); out.touch105 = await tryAt('touch', 10.5);
     // not sticky: the same drag moved through the line and away again follows the pointer exactly outside the reach
-    await __A.reset(); const id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.select(id); const c = __A.box(id); const ls = [];
+    await __A.reset({ bare: true }); const id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.select(id); const c = __A.box(id); const ls = [];
     __A.ev('pointerdown', c.cx, c.cy);
     for (const dx of [-30, -250, -290, -296, -299, -300, -302, -306, -308, -320, -340]) { __A.ev('pointermove', c.cx + dx, c.cy); ls.push([dx, __A.box(id).l]); }
     __A.ev('pointerup', c.cx - 340, c.cy); out.walk = ls;
@@ -319,7 +341,7 @@ const P = (fn, arg) => page.evaluate(fn, arg);
 {
   // zoom: the reach is in SCREEN pixels, so at 50 % it is 12 points
   const r = await P(async () => {
-    await __A.reset(); const id = await __A.add('rect', 300, 200, 100, 50); __A.h.setWidth(480); await new Promise((q) => setTimeout(q, 50));
+    await __A.reset({ bare: true }); const id = await __A.add('rect', 300, 200, 100, 50); __A.h.setWidth(480); await new Promise((q) => setTimeout(q, 50));
     const R = __A.R(); const u = R.width / 960; const c = __A.box(id); const px = (pt) => pt * u; // slide pt -> client px offset
     const go = (awayPt) => { __A.ctl.select(id); const s = [R.left + c.cx * u, R.top + c.cy * u]; const mk = (t, x, y) => __A.h.root.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, composed: true, pointerType: 'mouse', isPrimary: true, pointerId: 1, button: 0, buttons: t === 'pointerup' ? 0 : 1, clientX: x, clientY: y })); mk('pointerdown', s[0], s[1]); mk('pointermove', s[0] + px(-150), s[1]); mk('pointermove', s[0] + px(-300 + awayPt), s[1]); const l = __A.box(id).l; mk('pointerup', s[0] + px(-300 + awayPt), s[1]); return l; };
     const near11 = go(11); await __A.draw(); __A.h.setWidth(480); const id2 = await (async () => __A.es.layerOrder(__A.part)[0])();
@@ -333,13 +355,13 @@ section('the controller in the page: intentional movement (Alt, the switch, canc
 {
   const r = await P(async () => {
     const out = {};
-    await __A.reset(); let id = await __A.add('rect', 300, 200, 100, 50);
+    await __A.reset({ bare: true }); let id = await __A.add('rect', 300, 200, 100, 50);
     out.alt = __A.drag(id, -297, 0, { alt: true }); // 3 pt from the slide's left edge, Alt held on every move
-    await __A.reset({ snap: false }); id = await __A.add('rect', 300, 200, 100, 50); out.optOff = __A.drag(id, -297, 0);
-    await __A.reset(); id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.setSnap(false); out.setOff = { snap: __A.ctl.snap, m: __A.drag(id, -297, 0) };
+    await __A.reset({ snap: false, bare: true }); id = await __A.add('rect', 300, 200, 100, 50); out.optOff = __A.drag(id, -297, 0);
+    await __A.reset({ bare: true }); id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.setSnap(false); out.setOff = { snap: __A.ctl.snap, m: __A.drag(id, -297, 0) };
     __A.ctl.setSnap(true); __A.ctl.select(id); out.setOn = { snap: __A.ctl.snap, m: __A.drag(id, 0, 0 - 197 + 0) };
     // Alt pressed in the middle of a drag un-snaps at once, released snaps again; the release keeps the last state
-    await __A.reset(); id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.select(id); const c = __A.box(id);
+    await __A.reset({ bare: true }); id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.select(id); const c = __A.box(id);
     __A.ev('pointerdown', c.cx, c.cy); __A.ev('pointermove', c.cx - 150, c.cy); __A.ev('pointermove', c.cx - 297, c.cy);
     const s0 = { l: __A.box(id).l, g: __A.guides().length };
     const kd = new KeyboardEvent('keydown', { key: 'Alt', altKey: true, bubbles: true, cancelable: true }); document.dispatchEvent(kd); const kdPrevented = kd.defaultPrevented;
@@ -350,7 +372,7 @@ section('the controller in the page: intentional movement (Alt, the switch, canc
     __A.ev('pointerup', c.cx - 297, c.cy, { altKey: false }); // the Alt key was let go a moment before the button: the release must not make the element jump
     out.mid = { kdPrevented, s0, s1, s2, end: __A.box(id).l, rec: __A.es.get(id) && __A.es.get(id).slideDelta.dx };
     // keys other than Alt do nothing to a drag
-    await __A.reset(); id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.select(id); const c2 = __A.box(id);
+    await __A.reset({ bare: true }); id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.select(id); const c2 = __A.box(id);
     __A.ev('pointerdown', c2.cx, c2.cy); __A.ev('pointermove', c2.cx - 150, c2.cy); __A.ev('pointermove', c2.cx - 297, c2.cy);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true, bubbles: true })); const l1 = __A.box(id).l; __A.ev('pointerup', c2.cx - 297, c2.cy);
     out.shift = l1;
@@ -368,31 +390,7 @@ section('the controller in the page: intentional movement (Alt, the switch, canc
 }
 {
   const r = await P(async () => {
-    const out = {};
-    // file elements: a dragged file element never snaps, draws no guides, and is not a target for a made element
-    await __A.reset(); const fileEls = __A.sc.elements.filter((e) => !e.added && e.origin === 'slide' && e.kind !== 'group' && e.kind !== 'alt' && !e.hidden); const f = fileEls.find((e) => e.world.w / 12700 > 40 && e.world.h / 12700 > 30 && __A.h.nodes.get(e.id)); out.fid = f && f.id;
-    const fb0 = __A.box(f.id); __A.ctl.select(f.id);
-    // find a pickable point of the file element
-    let pt = null; for (let dx = -0.3; dx <= 0.3 && !pt; dx += 0.1) for (let dy = -0.3; dy <= 0.3 && !pt; dy += 0.1) { const x = fb0.cx + dx * fb0.w; const y = fb0.cy + dy * fb0.h; const R = __A.R(); if (__A.ctl.pick(R.left + x, R.top + y) === f.id) pt = [x, y]; }
-    out.pt = pt;
-    // drag it so that its centre would land 3 pt from the slide's centre
-    const dx = 480 + 3 - fb0.cx; const dy = 270 + 2 - fb0.cy;
-    __A.ev('pointerdown', pt[0], pt[1]); __A.ev('pointermove', pt[0] + dx / 2, pt[1] + dy / 2); __A.ev('pointermove', pt[0] + dx, pt[1] + dy);
-    const mid = { box: __A.box(f.id), guides: __A.guides(), layer: !!__A.h.root.querySelector('.sf-guides') }; __A.ev('pointerup', pt[0] + dx, pt[1] + dy);
-    out.file = { fb0, mid, off: __A.ctl.offset(f.id), expect: [dx, dy] };
-    // a made element dragged next to the file element's edge does not snap to it
-    await __A.reset(); const id = await __A.add('rect', 20, 20, 60, 30); const g = __A.sc.byId.get(f.id).world; const gl = g.cx / 12700 - g.w / 2 / 12700;
-    const c = __A.box(id); const mdx = gl + 3 - c.l; const m = __A.drag(id, mdx, 0);
-    out.vsFile = { l: m.end.l, want: c.l + mdx, g: m.guides, gl };
-    return out;
-  });
-  ok(r.fid && r.pt, 'test setup: a file element of the slide that can be picked', r);
-  ok(r.file.mid.guides.length === 0 && !r.file.mid.layer && near(r.file.off.dx, r.file.expect[0], 1e-6) && near(r.file.off.dy, r.file.expect[1], 1e-6), 'a FILE element dragged to 3 pt from the slide centre is exactly where the pointer put it: no snap, no guides, no guides layer (drag behaviour of the file\'s elements is as before)', r.file);
-  ok(near(r.vsFile.l, r.vsFile.want, 1e-9) && !r.vsFile.g.some((q) => q[0] === 'x' && near(q[1], r.vsFile.gl, 0.01)), 'a made element dragged to 3 pt from a FILE element\'s edge does not snap to it (only the slide and the elements made in the preview are snap targets)', r.vsFile);
-}
-{
-  const r = await P(async () => {
-    const out = {}; const open = async () => { await __A.reset(); const a = await __A.add('rect', 100, 100, 100, 50); const b = await __A.add('rect', 500, 300, 100, 50); return { a, b }; };
+    const out = {}; const open = async () => { await __A.reset({ bare: true }); const a = await __A.add('rect', 100, 100, 100, 50); const b = await __A.add('rect', 500, 300, 100, 50); return { a, b }; };
     // Escape mid-drag: guides gone, element back, nothing committed
     let { b } = await open(); __A.ctl.select(b); let c = __A.box(b); const before = __A.box(b); const rec0 = JSON.stringify(__A.es.get(b));
     __A.ev('pointerdown', c.cx, c.cy); __A.ev('pointermove', c.cx - 200, c.cy); __A.ev('pointermove', c.cx - 399, c.cy - 197);
@@ -417,7 +415,7 @@ section('the controller in the page: intentional movement (Alt, the switch, canc
 {
   // resize does not snap and draws no guides; text editing and a second pointer
   const r = await P(async () => {
-    await __A.reset(); const id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.select(id); const R = () => __A.R();
+    await __A.reset({ bare: true }); const id = await __A.add('rect', 300, 200, 100, 50); __A.ctl.select(id); const R = () => __A.R();
     const b = __A.box(id); // drag the east handle from the right edge to 4 pt short of the slide edge's reach: the right edge would be at 956, 4 pt from the slide edge
     const hd = [...__A.h.root.querySelectorAll('.sf-sel .sf-hdl')].find((x) => x.dataset.h === 'e'); const hr = hd.getBoundingClientRect(); const hx = hr.left + hr.width / 2 - R().left; const hy = hr.top + hr.height / 2 - R().top;
     __A.ev('pointerdown', hx, hy); __A.ev('pointermove', hx + 100, hy); __A.ev('pointermove', hx + (956 - b.r), hy);
@@ -467,7 +465,6 @@ section('the controller in the page: align and distribute');
     // refusals
     await __A.reset(); const q = await __A.add('rect', 300, 200, 100, 50); __A.ctl.clear(); const v = __A.es.version;
     out.none = __A.ctl.align('left'); __A.ctl.select(q); out.badMode = [__A.ctl.align('middle'), __A.ctl.align(undefined), __A.ctl.align('Left')];
-    const file = __A.sc.elements.find((e) => !e.added && e.origin === 'slide' && e.kind !== 'group' && e.kind !== 'alt' && __A.h.nodes.get(e.id)); __A.ctl.select(file.id); const fb = __A.box(file.id); out.file = __A.ctl.align('left'); out.fileSame = JSON.stringify(fb) === JSON.stringify(__A.box(file.id)) && __A.es.get(file.id) === null;
     out.dist = __A.ctl.distribute('horizontal'); out.vSame = __A.es.version === v;
     __A.ctl.select(q); const c = __A.box(q); __A.ev('pointerdown', c.cx, c.cy); __A.ev('pointermove', c.cx + 30, c.cy); out.busy = [__A.ctl.align('left'), __A.ctl.distribute('horizontal')]; __A.ev('pointerup', c.cx + 30, c.cy);
     return out;
@@ -475,7 +472,6 @@ section('the controller in the page: align and distribute');
   ok(r.twice.first && r.twice.again.ok && r.twice.again.changed === false && r.twice.again.dx === 0 && r.twice.vSame, 'aligning an element that is already aligned: ok, changed false, nothing committed (the edit-state\'s version does not move)', r.twice);
   ok(r.sized.rz && r.sized.sized.w > 100 && near(r.sized.afterR.r, 960, 1e-6) && near(r.sized.afterB.b, 540, 1e-6) && near(r.sized.afterB.w, r.sized.sized.w, 1e-9) && near(r.sized.afterB.h, r.sized.sized.h, 1e-9) && same(r.sized.afterB, r.sized.redrawn), 'a resized element is aligned by the frame it is drawn in now (right edge at 960, bottom edge at 540), keeps its resized size, and a redraw gives the same box', r.sized);
   ok(r.none.ok === false && r.none.reason === 'nothing-selected' && r.badMode.every((x) => x.ok === false && x.reason === 'bad-mode') && r.vSame, 'refused with a reason and nothing changed: nothing selected, an unknown mode (middle, undefined, wrong case)', [r.none, r.badMode]);
-  ok(r.file.ok === false && r.file.reason === 'not-added' && r.fileSame, 'an element of the FILE is never aligned: refused with not-added, its box and the edit-state untouched', [r.file, r.fileSame]);
   ok(r.dist.ok === false && r.dist.reason === 'few', 'distribute with fewer than three elements made: refused with few');
   ok(r.busy.every((x) => x.ok === false && x.reason === 'busy'), 'align and distribute are refused while a drag is in progress (busy)', r.busy);
 }
@@ -572,6 +568,169 @@ section('the controller in the page: a long random run keeps drawing, edit-state
 }
 
 // ======================================================================================================
+section('Native N1: original elements are aligned, snap and are snap targets (controller in the page, 1 pt = 1 px)');
+{
+  // ---- all six align modes on elements of every kind (shape, picture, table, lines, rotated, group child), measured on the DOM
+  const r = await P(async () => {
+    const cases = [[0, 'front-rect'], [0, 'pic'], [0, 'table'], [0, 'h-line'], [0, 'diag-line'], [0, 'rot-rect'], [0, 'g-child-a'], [0, 'textbox'], [0, 'circle'], [1, 's2-rect'], [2, 'flip-line'], [2, 'rot-line']];
+    const modes = ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom']; const bad = []; let n = 0; const key0 = await __A.zipKey();
+    const rect = (id) => { const q = __A.h.nodes.get(id).getBoundingClientRect(); const R = __A.R(); return { l: q.left - R.left, t: q.top - R.top, r: q.right - R.left, b: q.bottom - R.top, cx: (q.left + q.right) / 2 - R.left, cy: (q.top + q.bottom) / 2 - R.top }; };
+    for (const [slide, name] of cases) for (const mode of modes) {
+      await __A.reset({ slide }); const e = __A.sc.elements.find((x) => x.name === name); __A.ctl.select(e.id);
+      const before = rect(e.id); const res = __A.ctl.align(mode); n++;
+      const after = rect(e.id); const want = { left: ['l', 0], hcenter: ['cx', 480], right: ['r', 960], top: ['t', 0], vcenter: ['cy', 270], bottom: ['b', 540] }[mode];
+      const otherAxis = (mode === 'left' || mode === 'hcenter' || mode === 'right') ? ['t', 'b'] : ['l', 'r'];
+      const rec = __A.es.get(e.id); const off = __A.ctl.offset(e.id);
+      const okRes = res.ok === true && Math.abs(after[want[0]] - want[1]) <= 0.6 && otherAxis.every((k) => Math.abs(after[k] - before[k]) <= 0.6) && Math.abs(__A.box(e.id)[want[0]] - want[1]) <= 0.6;
+      const okRec = res.changed ? (rec && Math.abs(rec.slideDelta.dx - off.dx) < 1e-6 && Math.abs(rec.slideDelta.dy - off.dy) < 1e-6) : rec === null;
+      if (!okRes || !okRec || __A.ctl.id !== e.id) bad.push({ name, mode, res, before, after, rec: !!rec });
+    }
+    return { n, bad: bad.slice(0, 3), zipSame: key0 === await __A.zipKey() };
+  });
+  ok(r.n === 72 && r.bad.length === 0, 'all six alignments on 12 original elements (shape, picture, table, two kinds of line, rotated shape, group child, text box, ellipse, a flipped and a rotated line): the drawn box (measured on the DOM) lands on the slide edge or centre, the other axis does not move, the edit-state holds the same move, the element stays selected', r.bad);
+  ok(r.zipSame, 'the PPTX (every part of the zip) is byte-identical after 72 alignments of original elements');
+}
+{
+  // ---- the commit: a move record in slide points and in the parent group's coordinates; redraw keeps it; selection and outline stay; cumulative with earlier moves
+  const r = await P(async () => {
+    const out = {}; await __A.reset({}); const g = __A.sc.elements.find((x) => x.name === 'g-child-a'); const f = __A.sc.elements.find((x) => x.name === 'front-rect');
+    __A.ctl.select(g.id); __A.ctl.align('right'); const rg = __A.es.get(g.id); out.g = { parent: rg.parentId, sd: rg.slideDelta, ld: rg.localDelta, kind: rg.kind, posSource: rg.posSource, pos: rg.position, org: rg.origin };
+    const gBox = __A.box(g.id);
+    __A.ctl.select(f.id); const mv = __A.drag(f.id, 40, 0, { alt: true }); out.afterMove = __A.es.get(f.id).slideDelta; const al = __A.ctl.align('left'); out.alignDx = al.dx; out.cum = __A.es.get(f.id).slideDelta; const fBox = __A.box(f.id);
+    const sels = { id: __A.ctl.id, outline: !!__A.h.root.querySelector('.sf-sel') };
+    await __A.draw(); out.redraw = { g: JSON.stringify(__A.box(g.id)) === JSON.stringify(gBox), f: JSON.stringify(__A.box(f.id)) === JSON.stringify(fBox), goff: __A.ctl.offset(g.id) };
+    out.sels = sels; return out;
+  });
+  ok(r.g.parent === 'ppt/slides/slide1.xml#12' && r.g.sd.dx === 520 && r.g.sd.dy === 0 && r.g.ld.dx === 520 * 12700 && r.g.kind === 'shape' && r.g.posSource === 'own' && r.g.pos.x === r.g.org.x + 520 * 12700, 'a group child aligned right is an ordinary edit-state move record: slide delta 520 pt (960 - its right edge at 440), local delta in the group\'s EMU, parent group kept, position = origin + delta', r.g);
+  ok(r.afterMove.dx === 40 && r.alignDx === -240 && r.cum.dx === -200 && r.cum.dy === 0, 'an element already moved by 40 pt is aligned from where it now is (shift -240) and its single record holds the total (-200)', [r.afterMove, r.alignDx, r.cum]);
+  ok(r.sels.id !== null && r.sels.outline, 'the aligned element stays selected and its outline is drawn');
+  ok(r.redraw.g && r.redraw.f && r.redraw.goff.dx === 520, 'after a redraw (a new controller on the same edit-state) the aligned original elements are drawn where they were aligned', r.redraw);
+}
+{
+  // ---- a committed resize + align; resize record untouched
+  const r = await P(async () => {
+    await __A.reset({}); const f = __A.sc.elements.find((x) => x.name === 'front-rect'); const E = __A.E;
+    __A.es.commitResize(__A.sc, f.id, { w: 150, h: 80, tx: 0, ty: 0 }); await __A.draw(); const rz0 = JSON.stringify(__A.es.getResize(f.id)); const b0 = __A.box(f.id);
+    __A.ctl.select(f.id); const res = __A.ctl.align('right'); const res2 = __A.ctl.align('bottom'); const b = __A.box(f.id); const q = __A.h.nodes.get(f.id).getBoundingClientRect(); const R = __A.R();
+    return { b0, res, res2, b, domR: q.right - R.left, domB: q.bottom - R.top, rzSame: rz0 === JSON.stringify(__A.es.getResize(f.id)), size: __A.ctl.size(f.id) };
+  });
+  ok(r.res.ok && r.res2.ok && Math.abs(r.b.r - 960) < 1e-6 && Math.abs(r.b.b - 540) < 1e-6 && Math.abs(r.domR - 960) <= 0.6 && Math.abs(r.domB - 540) <= 0.6 && r.b.w === r.b0.w && r.b.h === r.b0.h, 'an original element with a committed resize is aligned by the frame it is drawn in (150 x 80): right edge 960, bottom edge 540, size kept', r);
+  ok(r.rzSame, 'aligning does not touch the committed resize record');
+}
+{
+  // ---- snapping: native subject onto the slide, native target, made target; made subject onto a native target (slide 2 of the file: s2-rect 100..300 x 100..200, s2-text 400..700 x 100..150)
+  const r = await P(async () => {
+    const out = {}; await __A.reset({ slide: 1 }); const a = __A.sc.elements.find((x) => x.name === 's2-rect').id; const t = __A.sc.elements.find((x) => x.name === 's2-text').id;
+    const m1 = __A.drag(a, -97, 0, { sx: 150, sy: 150 }); out.slideEdge = { mid: m1.box, guides: m1.guides, hasLayer: m1.hasLayer, end: m1.end, layerAfter: m1.layerAfter, rec: m1.rec && m1.rec.slideDelta };
+    await __A.reset({ slide: 1 }); const m2 = __A.drag(a, 296, 0, { sx: 150, sy: 150 }); out.toNative = { mid: m2.box, guides: m2.guides, end: m2.end };
+    await __A.reset({ slide: 1 }); const k = await __A.add('rect', 820, 300, 100, 50); __A.ctl.select(a); const m3 = __A.drag(a, 516, 0, { sx: 150, sy: 150 }); out.toMade = { mid: m3.box, guides: m3.guides, end: m3.end };
+    await __A.reset({ slide: 1 }); const w = await __A.add('rect', 40, 300, 90, 50); const m4 = __A.drag(w, 267, 0); out.madeToNative = { mid: m4.box, guides: m4.guides, end: m4.end, off: m4.off };
+    await __A.reset({ slide: 1 }); const m5 = __A.drag(a, -97, 0, { sx: 150, sy: 150, alt: true }); out.alt = { mid: m5.box, guides: m5.guides, hasLayer: m5.hasLayer };
+    await __A.reset({ slide: 1, snap: false }); const m6 = __A.drag(a, -97, 0, { sx: 150, sy: 150 }); out.off = { mid: m6.box, guides: m6.guides, hasLayer: m6.hasLayer };
+    await __A.reset({ slide: 1 }); const m7 = __A.drag(a, -93, 0, { sx: 150, sy: 150 }); out.far = { mid: m7.box, guides: m7.guides };
+    await __A.reset({ slide: 1 }); const m8 = __A.drag(a, 0, 0 + 0, { sx: 150, sy: 150 }); out.still = !!m8;
+    return out;
+  });
+  const has = (g, ax, at) => g.some(([x, y]) => x === ax && Math.abs(y - at) < 1e-6);
+  ok(r.slideEdge.mid.l === 0 && has(r.slideEdge.guides, 'x', 0) && r.slideEdge.hasLayer, 'an original element dragged to 3 pt from the slide\'s left edge snaps onto it while the button is down, with the guide at x = 0', r.slideEdge);
+  ok(r.slideEdge.end.l === 0 && !r.slideEdge.layerAfter && r.slideEdge.rec.dx === -100, 'on release the snapped position is committed through the ordinary move record (-100 pt) and the guides are gone', r.slideEdge);
+  ok(r.toNative.end.l === 400 && has(r.toNative.guides, 'x', 400), 'an original element dragged to 4 pt from ANOTHER original element\'s left edge (x = 400) snaps onto it, guide at 400', r.toNative);
+  ok(Math.abs(r.toMade.end.r - 820) < 1e-6 && has(r.toMade.guides, 'x', 820), 'an original element snaps onto the edge of an element MADE in the preview (right edge to x = 820)', r.toMade);
+  ok(Math.abs(r.madeToNative.end.r - 400) < 1e-6 && has(r.madeToNative.guides, 'x', 400), 'an element made in the preview snaps onto the edge of an ORIGINAL element (its right edge to x = 400)', r.madeToNative);
+  ok(Math.abs(r.alt.mid.l - 3) < 1e-6 && r.alt.guides.length === 0 && !r.alt.hasLayer, 'Alt held: an original element is not snapped (it is exactly under the pointer: 3 pt from the edge) and no guide appears', r.alt);
+  ok(Math.abs(r.off.mid.l - 3) < 1e-6 && r.off.guides.length === 0 && !r.off.hasLayer, 'with snapping switched off an original element is not snapped and no guide appears', r.off);
+  ok(Math.abs(r.far.mid.l - 7) < 1e-6 && !has(r.far.guides, 'x', 0), '7 pt from a line is out of reach (threshold 6): an original element is exactly under the pointer, not pulled', r.far);
+}
+{
+  // ---- cancel paths with an original element: nothing committed, element back, guides gone
+  const r = await P(async () => {
+    await __A.reset({ slide: 1 }); const a = __A.sc.elements.find((x) => x.name === 's2-rect').id; const b0 = JSON.stringify(__A.box(a)); const out = {};
+    const mid = __A.drag(a, -97, 0, { sx: 150, sy: 150, hold: true }); out.mid = { l: mid.box.l, guides: mid.guides.length };
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    out.esc = { same: JSON.stringify(__A.box(a)) === b0, layer: !!__A.h.root.querySelector('.sf-guides'), rec: __A.es.get(a) };
+    const mid2 = __A.drag(a, -97, 0, { sx: 150, sy: 150, hold: true }); __A.ev('pointercancel', 53, 150, { buttons: 0 });
+    out.cancel = { same: JSON.stringify(__A.box(a)) === b0, layer: !!__A.h.root.querySelector('.sf-guides'), rec: __A.es.get(a), midGuides: mid2.guides.length };
+    return out;
+  });
+  ok(r.mid.l === 0 && r.mid.guides > 0 && r.esc.same && !r.esc.layer && r.esc.rec === null, 'Escape during a snapped drag of an original element: back at its file position, guides removed, nothing committed', r);
+  ok(r.cancel.midGuides > 0 && r.cancel.same && !r.cancel.layer && r.cancel.rec === null, 'pointercancel during a snapped drag of an original element: the same', r.cancel);
+}
+{
+  // ---- all or nothing, and the refusals that remain
+  const r = await P(async () => {
+    await __A.reset({}); const f = __A.sc.elements.find((x) => x.name === 'front-rect').id; const b0 = JSON.stringify(__A.box(f)); const orig = __A.es.commit.bind(__A.es);
+    __A.es.commit = () => ({ ok: false, reason: 'nope' }); __A.ctl.select(f); const res = __A.ctl.align('left'); __A.es.commit = orig;
+    const out = { res, same: JSON.stringify(__A.box(f)) === b0, off: __A.ctl.offset(f), rec: __A.es.get(f) };
+    __A.ctl.clear(); out.none = __A.ctl.align('left'); out.badMode = (__A.ctl.select(f), __A.ctl.align('middle'));
+    return out;
+  });
+  ok(r.res.ok === false && r.res.reason === 'refused' && r.same && r.off.dx === 0 && r.rec === null, 'if the edit-state refuses the move, aligning an original element changes nothing (box, offset, records) and says refused', r);
+  ok(r.none.ok === false && r.none.reason === 'nothing-selected' && r.badMode.ok === false && r.badMode.reason === 'bad-mode', 'nothing selected / an unknown mode are still refused for original elements', [r.none, r.badMode]);
+}
+{
+  // ---- snap targets are exactly the selectable elements; distribute is unchanged
+  const r = await P(async () => {
+    const out = {}; await __A.reset({}); out.sel0 = __A.ctl.selectableCount; out.nodes0 = __A.h.nodes.size; const un = __A.sc.elements.filter((e) => e.origin === 'slide' && e.kind !== 'group' && e.kind !== 'alt' && !e.hidden).length; out.expect0 = un;
+    await __A.reset({ deck: 'decor' }); out.decor = { sel: __A.ctl.selectableCount, nodes: __A.h.nodes.size, inert: [...__A.h.nodes.keys()].filter((id) => __A.sc.byId.get(id)?.origin !== 'slide').length };
+    await __A.reset({ slide: 1 }); out.few = (__A.ctl.select(__A.sc.elements[0].id), __A.ctl.distribute('horizontal'));
+    await __A.reset({}); const natives = __A.sc.elements.filter((e) => e.origin === 'slide' && __A.h.nodes.get(e.id)).map((e) => e.id); const nb = JSON.stringify(natives.map((id) => __A.box(id)));
+    const a = await __A.add('rect', 20, 30, 60, 30); const b = await __A.add('rect', 300, 60, 60, 30); const c = await __A.add('rect', 700, 80, 60, 30); const mb = JSON.stringify([a, b, c].map((id) => __A.box(id)));
+    out.dist = __A.ctl.distribute('horizontal'); out.nativesSame = nb === JSON.stringify(natives.map((id) => __A.box(id))) && natives.every((id) => __A.es.get(id) === null); out.madeMoved = JSON.stringify([a, b, c].map((id) => __A.box(id))) !== mb;
+    return out;
+  });
+  ok(r.sel0 === 14 && r.sel0 === r.expect0 && r.nodes0 > r.sel0, 'the controller counts 14 selectable elements on slide 1 of the fixture: groups and the hidden rectangle are not counted, so they are not snap targets', [r.sel0, r.expect0, r.nodes0]);
+  ok(r.decor.sel === 2 && r.decor.inert >= 1 && r.decor.nodes > r.decor.sel, 'master / layout elements are drawn but are not counted: they are not snap targets', r.decor);
+  ok(r.few.ok === false && r.few.reason === 'few', 'Distribute is unchanged: a slide with only original elements has nothing to distribute (they are not moved by it)', r.few);
+  ok(r.dist.ok === true && r.nativesSame && r.madeMoved, 'Distribute with original elements on the slide spaces only the elements made in the preview: no original element moves, none gets a record', r.dist);
+}
+{
+  // ---- randomised run against a brute-force oracle: drags (Alt or not) and aligns of original AND made elements; the drawn box of every element always equals the file frame + its record
+  const r = await P(async () => {
+    let seed = 20240611; const rnd = () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const key0 = await __A.zipKey(); await __A.reset({}); const snap0 = () => JSON.stringify(__A.sc.elements.filter((e) => e.origin === 'slide' && !e.added).map((e) => [e.id, e.world, e.xfrm, e.text]));
+    const s0 = snap0(); const made = [await __A.add('rect', 30, 300, 80, 40), await __A.add('ellipse', 520, 380, 70, 70), await __A.add('textbox', 650, 30, 120, 40)];
+    const ids = () => [...__A.h.nodes.keys()].filter((id) => { const e = __A.sc.byId.get(id); return e && e.origin === 'slide' && e.kind !== 'group' && e.kind !== 'alt' && !e.hidden; });
+    const base = {}; for (const id of ids()) base[id] = __A.box(id);
+    const rect = (id) => { const q = __A.h.nodes.get(id).getBoundingClientRect(); const R = __A.R(); return { l: q.left - R.left, t: q.top - R.top, r: q.right - R.left, b: q.bottom - R.top }; };
+    const bad = []; let drags = 0, snapped = 0, aligns = 0, skipped = 0; const modes = ['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'];
+    const feats = (b) => ({ x: [b.l, (b.l + b.r) / 2, b.r], y: [b.t, (b.t + b.b) / 2, b.b] });
+    const best = (vals, lines) => { let bd = null, amb = false; for (const v of vals) for (const ln of lines) { const d = ln - v; if (Math.abs(d) <= 6 + 0.02) { if (Math.abs(Math.abs(d) - 6) < 0.02) amb = true; if (bd === null || Math.abs(d) < Math.abs(bd) - 0.02) { bd = d; } else if (Math.abs(Math.abs(d) - Math.abs(bd)) <= 0.02 && Math.abs(d - bd) > 0.02) amb = true; } } return { d: bd, amb }; };
+    for (let step = 0; step < 90; step++) {
+      const pool = ids().filter((id) => __A.sc.byId.get(id).kind !== 'line'); const id = pool[Math.floor(rnd() * pool.length)]; const kind = rnd();
+      if (kind < 0.7) {
+        // find a point of the element that hits it
+        const b = __A.box(id); let pt = null; for (const fx of [0.5, 0.25, 0.75, 0.1, 0.9]) for (const fy of [0.5, 0.25, 0.75, 0.1, 0.9]) { if (pt) break; const x = b.l + b.w * fx, y = b.t + b.h * fy; const R = __A.R(); if (__A.ctl.pick(R.left + x, R.top + y) === id) pt = [x, y]; } // (the controller's own hit test: an outline-only shape cannot be grabbed by its empty inside)
+        if (!pt) { skipped++; continue; }
+        const alt = rnd() < 0.25; const dx = Math.round((rnd() - 0.5) * 240), dy = Math.round((rnd() - 0.5) * 240); const raw = { l: b.l + dx, t: b.t + dy, r: b.r + dx, b: b.b + dy };
+        if ((raw.l + raw.r) / 2 < 20 || (raw.l + raw.r) / 2 > 940 || (raw.t + raw.b) / 2 < 20 || (raw.t + raw.b) / 2 > 520) { skipped++; continue; } // (a drag that would leave the slide is clamped by the controller: not what this oracle models)
+        const lx = [0, 480, 960], ly = [0, 270, 540]; for (const o of ids()) { if (o === id) continue; const q = __A.box(o); const f = feats(q); lx.push(...f.x); ly.push(...f.y); }
+        const f = feats(raw); const bx = best(f.x, lx), by = best(f.y, ly); if (bx.amb || by.amb) { skipped++; continue; }
+        const exp = alt ? raw : { l: raw.l + (bx.d ?? 0), t: raw.t + (by.d ?? 0) }; drags++; if (!alt && (bx.d !== null || by.d !== null)) snapped++;
+        const m = __A.drag(id, dx, dy, { sx: pt[0], sy: pt[1], alt }); if (Math.abs(m.end.l - exp.l) > 0.05 || Math.abs(m.end.t - exp.t) > 0.05 || m.layerAfter) bad.push({ step, id, alt, dx, dy, exp, got: m.end });
+      } else if (kind < 0.9) {
+        const mode = modes[Math.floor(rnd() * 6)]; __A.ctl.select(id); const res = __A.ctl.align(mode); aligns++; if (!res.ok) bad.push({ step, id, mode, res });
+      } else { await __A.draw(); }
+      for (const o of ids()) {
+        const b = __A.box(o), q = rect(o); if (Math.abs(b.l - q.l) > 0.6 || Math.abs(b.t - q.t) > 0.6 || Math.abs(b.r - q.r) > 0.6 || Math.abs(b.b - q.b) > 0.6) { bad.push({ step, o, why: 'dom', b, q }); break; }
+        if (!made.includes(o)) { const rec = __A.es.get(o); const d = rec ? rec.slideDelta : { dx: 0, dy: 0 }; const w = base[o]; if (Math.abs(b.l - (w.l + d.dx)) > 1e-6 || Math.abs(b.t - (w.t + d.dy)) > 1e-6) { bad.push({ step, o, why: 'record', b, w, d }); break; } }
+      }
+      if (bad.length) break;
+    }
+    return { bad: bad.slice(0, 2), drags, snapped, aligns, skipped, zipSame: key0 === await __A.zipKey(), sceneSame: s0 === snap0() };
+  });
+  ok(r.bad.length === 0 && r.drags >= 25 && r.snapped >= 8 && r.aligns >= 8, 'randomised run (seeded, 90 steps) on the busy slide: ' + r.drags + ' drags (' + r.snapped + ' snapped) and ' + r.aligns + ' aligns of original and made elements: every drag ends exactly where a brute-force oracle (slide + every other element\'s lines, 6 pt, nearest wins, Alt = none) says; after every step the drawn box of each element equals its DOM rect and, for original elements, the file frame plus its record', r);
+  ok(r.zipSame && r.sceneSame, 'after the run the PPTX is byte-identical (every zip part) and every original element\'s parsed frame, transform and text in the Scene Model are exactly as parsed', [r.zipSame, r.sceneSame]);
+}
+
+{
+  // ---- an original text box being edited: align ends the edit (draft committed as on any other exit) and moves the element
+  const r = await P(async () => {
+    await __A.reset({}); const t = __A.sc.elements.find((x) => x.name === 'textbox'); __A.ctl.select(t.id); const b = __A.ctl.beginEdit(); const was = __A.ctl.editing;
+    const res = __A.ctl.align('left'); const rec = __A.es.get(t.id);
+    return { b: !!(b && b.ok), was, res, now: __A.ctl.editing, box: __A.box(t.id), dx: rec && rec.slideDelta.dx, sel: __A.ctl.id, id: t.id };
+  });
+  ok(r.b && r.was === r.id && r.res.ok && r.now === null && r.box.l === 0 && r.dx === -60 && r.sel === r.id, 'an original text box in inline edit mode: Align ends the edit (nothing left editing), moves the element to the edge (move record -60 pt) and keeps it selected', r);
+}
 section('Align & Snap in the real UI (desktop): panel, buttons, status line, real mouse drags');
 async function openRendered(pg, name, file = SEL) {
   await pg.goto(BASE + '/index.html'); await pg.waitForSelector('.shell');
@@ -585,7 +744,7 @@ async function openRendered(pg, name, file = SEL) {
 {
   const ui = await ctx.newPage(); watch(ui, 'desktop: '); await ui.setViewportSize({ width: 1280, height: 1000 });
   const requests = []; ui.on('request', (r) => requests.push(r.url()));
-  await openRendered(ui, 'Align deck', SEL);
+  await openRendered(ui, 'Align deck', BARE);
   const idle = async () => { await ui.waitForTimeout(700); await ui.waitForFunction(() => !document.querySelector('.sf-frame .status') && document.querySelector('.rendered-host .sf-slide') && !document.querySelector('.sf-add-tb').disabled); };
   await idle();
   const slideBox = () => ui.evaluate(() => { const r = document.querySelector('.rendered-host .sf-slide').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, s: r.width / 960 }; });
@@ -607,14 +766,14 @@ async function openRendered(pg, name, file = SEL) {
   const store0 = await store();
 
   const p0 = await panel();
-  ok(p0.hidden, 'with no element of its own on the slide the Align panel is hidden (nothing to align; the layout is what it was)', p0);
+  ok(p0.hidden, 'with nothing on the slide to align (no element of the file, none made) the Align panel is hidden (the layout is what it was)', p0);
   const btnList = await ui.evaluate(() => [...document.querySelectorAll('.sf-add .btn')].map((b) => `${b.dataset.act}:${b.dataset.shape || ''}:${b.textContent}:${b.disabled}`));
   ok(btnList.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|open-library::Icons:false|duplicate-added::Duplicate:true|remove-added::Remove:true', 'the add row has exactly the nine controls it had (the align controls live in their own panel)', btnList);
   ok(await ui.evaluate(() => !document.querySelector('.sf-add .sf-align-op') && !!document.querySelector('.stage-wrap > .sf-align')), 'the panel sits in the stage, outside the add rows');
 
   await add('rect'); await add('ellipse'); await add('roundRect');
   const ids = await madeIds(); const [A1, B1, C1] = ids; let p = await panel();
-  ok(!p.hidden && p.count === '3 elements', 'adding three shapes shows the panel ("3 elements")', p);
+  ok(!p.hidden && p.count === '3 added', 'adding three shapes shows the panel ("3 added")', p);
   ok(p.labels === 'Align Left|Center Horizontally|Align Right|Align Top|Center Vertically|Align Bottom|Distribute Horizontally|Distribute Vertically' && p.snap.text === 'Snap' && p.snap.pressed === 'true', 'the buttons, in this order, with these labels; Snap is pressed (on) by default', p);
   ok(p.inLayersSibling, 'the panel follows the layers panel');
   ok(Object.values(p.off).every((x) => x === false) && (await selId()) === C1, 'the newest element is selected: every align button and both distribute buttons are on (three elements)', p.off);
@@ -642,14 +801,6 @@ async function openRendered(pg, name, file = SEL) {
   // refusals and the file's elements
   await blur(); p = await panel();
   ok(Object.values(p.off).slice(0, 6).every(Boolean) && p.off['distribute-horizontal'] === false && p.off['distribute-vertical'] === false, 'with nothing selected the six align buttons are off; the distribute buttons stay on (they act on every element you added)', p.off);
-  const fileHit = await ui.evaluate(({ fileIds }) => { for (const id of fileIds) { const n = [...document.querySelectorAll('.rendered-host .sf-el')].find((x) => x.dataset.id === id); const r = n.getBoundingClientRect(); const hit = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((q) => q.matches('.rendered-host .sf-el')); if (hit && hit.dataset.id === id && r.width > 20 && r.height > 20) return { id, x: r.left + r.width / 2, y: r.top + r.height / 2 }; } return null; }, { fileIds });
-  await show(); const fh = await ui.evaluate(({ fileIds }) => { for (const id of fileIds) { const n = [...document.querySelectorAll('.rendered-host .sf-el')].find((x) => x.dataset.id === id); const r = n.getBoundingClientRect(); const hit = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((q) => q.matches('.rendered-host .sf-el')); if (hit && hit.dataset.id === id && r.width > 20 && r.height > 20) return { id, x: r.left + r.width / 2, y: r.top + r.height / 2 }; } return null; }, { fileIds });
-  await ui.mouse.click(fh.x, fh.y); await ui.waitForTimeout(300); p = await panel();
-  ok((await selId()) === fh.id && Object.entries(p.off).filter(([k]) => k.startsWith('align-')).every(([, v]) => v === true), 'a FILE element selected: every align button is off (elements of the file are never aligned)', [fh.id, p.off]);
-  const fb0 = await boxOf(fh.id); const file1 = await fileNow(); await ui.evaluate(() => document.querySelector('.sf-align [data-act="align-left"]').click()); await ui.waitForTimeout(200); // a script click on a disabled button does nothing
-  ok(same(await boxOf(fh.id), fb0) && (await fileNow()) === file1, 'a forced click on a disabled align button moves nothing and every file element is drawn exactly as before the click');
-  await ui.keyboard.press('Control+Shift+L'); ok((await fileNow()) === file1 && same(await boxOf(fh.id), fb0), 'no key combination aligns a file element');
-
 
   // ---- real mouse: snapping with guides, Alt, the Snap switch
   await ui.click(`.sf-layer[data-id="${C1}"] .sf-layer-pick`); await ui.waitForTimeout(250); await ui.click('.sf-add-rm'); await idle(); // (the rounded rectangle goes; two elements are left)
@@ -721,11 +872,11 @@ section('Align & Snap in the real UI (desktop): distribute, text box and icon, o
   const store0 = await store();
 
   // two elements: distribute is off (needs three); three: on
-  await add('rect'); const one = await panel(); ok(!one.hidden && one.count === '1 element', 'the first element shows the panel with the count "1 element" (singular)', one);
+  await add('rect'); const one = await panel(); ok(!one.hidden && one.count === '1 added', 'the first element made shows the count "1 added"', one);
   await add('ellipse'); let p = await panel();
-  ok(p.off['distribute-horizontal'] && p.off['distribute-vertical'] && !p.off['align-left'] && p.count === '2 elements', 'with two elements the distribute buttons are off (they need three) and the align buttons are on', p);
+  ok(p.off['distribute-horizontal'] && p.off['distribute-vertical'] && !p.off['align-left'] && p.count === '2 added', 'with two elements the distribute buttons are off (they need three) and the align buttons are on', p);
   await ui.evaluate(() => document.querySelector('.sf-align [data-act="distribute-horizontal"]').click()); await ui.waitForTimeout(150);
-  await add('roundRect'); p = await panel(); ok(!p.off['distribute-horizontal'] && !p.off['distribute-vertical'] && p.count === '3 elements', 'the third element switches both distribute buttons on', p);
+  await add('roundRect'); p = await panel(); ok(!p.off['distribute-horizontal'] && !p.off['distribute-vertical'] && p.count === '3 added', 'the third element switches both distribute buttons on', p);
   // shrink them all so there is room, and spread them over the slide by aligning: first left, then (after the resizes) right, the middle one centred
   const ids = await madeIds(); const [R1, O1, Q1] = ids;
   for (const id of [Q1, O1, R1]) { await ui.click(`.sf-layer[data-id="${id}"] .sf-layer-pick`); await ui.waitForTimeout(200); await resizeBy(id, -150, -50); }
@@ -766,7 +917,7 @@ section('Align & Snap in the real UI (desktop): distribute, text box and icon, o
   // other slides: kept, panel follows
   const aligned = { tb: await boxOf(tb), ic: await boxOf(ic), r1: await boxOf(R1) };
   await ui.click('.rendered .film-item >> nth=1'); await idle(); p = await panel();
-  ok(p.hidden, 'on a slide with no element of its own the panel is hidden again', p);
+  ok(!p.hidden && p.count === '' && Object.entries(p.off).filter(([k]) => k.startsWith('align-')).every(([, v]) => v === true), 'Native N1: on a slide with elements of the file but none made the panel is shown (they can be aligned), with nothing selected the align buttons are off and no count is shown', p);
   await ui.click('.rendered .film-item >> nth=0'); await idle(); p = await panel();
   ok(!p.hidden && [[tb, aligned.tb], [ic, aligned.ic], [R1, aligned.r1]].every(async () => true) && await (async () => { for (const [id, w] of [[tb, aligned.tb], [ic, aligned.ic], [R1, aligned.r1]]) { const b = await boxOf(id); if (!(near(b.l, w.l, 0.05) && near(b.t, w.t, 0.05) && near(b.r, w.r, 0.05) && near(b.b, w.b, 0.05))) return false; } return true; })(), 'back on the first slide: the panel is back and every element is exactly where the align / distribute left it (the moves live in the edit-state)', [p, aligned]);
   // keyboard: the buttons work from the keyboard, arrow keys typed in the panel do not change the slide
@@ -788,7 +939,7 @@ section('Align & Snap on a phone (390 x 844, touch)');
 {
   const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
   const ui = await mctx.newPage(); watch(ui, 'phone: ');
-  await openRendered(ui, 'Align phone', SEL);
+  await openRendered(ui, 'Align phone', BARE);
   const idle = async () => { await ui.waitForTimeout(700); await ui.waitForFunction(() => !document.querySelector('.sf-frame .status') && document.querySelector('.rendered-host .sf-slide') && !document.querySelector('.sf-add-tb').disabled); };
   await idle();
   const add = async (k) => { await ui.tap(`.sf-add-sh[data-shape="${k}"]`); await idle(); };
@@ -821,6 +972,81 @@ section('Align & Snap on a phone (390 x 844, touch)');
 }
 
 // ======================================================================================================
+section('Native N1 in the real UI (desktop + phone): elements of the file are aligned and snap');
+{
+  const ui = await ctx.newPage(); watch(ui, 'desktop native: '); await ui.setViewportSize({ width: 1280, height: 1000 });
+  const requests = []; ui.on('request', (r) => requests.push(r.url()));
+  await openRendered(ui, 'Align native', SEL);
+  const idle = async () => { await ui.waitForTimeout(700); await ui.waitForFunction(() => !document.querySelector('.sf-frame .status') && document.querySelector('.rendered-host .sf-slide') && !document.querySelector('.sf-add-tb').disabled); };
+  await idle();
+  const slideBox = () => ui.evaluate(() => { const r = document.querySelector('.rendered-host .sf-slide').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, s: r.width / 960 }; });
+  const show = async () => { await ui.evaluate(() => document.querySelector('.rendered-host .sf-slide').scrollIntoView({ block: 'center' })); await ui.waitForTimeout(80); };
+  const idOf = (name) => ui.evaluate((name) => { const n = [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].find((x) => x.dataset.name === name || x.getAttribute('aria-label') === name); return n ? n.dataset.id : null; }, name);
+  const boxOf = (id) => ui.evaluate((id) => { const s = document.querySelector('.rendered-host .sf-slide').getBoundingClientRect(); const n = [...document.querySelectorAll('.rendered-host .sf-el')].find((x) => x.dataset.id === id); const r = n.getBoundingClientRect(); const k = 960 / s.width; return { l: (r.left - s.left) * k, t: (r.top - s.top) * k, r: (r.right - s.left) * k, b: (r.bottom - s.top) * k, cx: ((r.left + r.right) / 2 - s.left) * k, cy: ((r.top + r.bottom) / 2 - s.top) * k }; }, id);
+  const others = (id) => ui.evaluate((id) => [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].filter((n) => n.dataset.id !== id).map((n) => n.outerHTML).join('\n'), id);
+  const selId = () => ui.evaluate(() => document.querySelector('.rendered-host .sf-sel')?.dataset.for || null);
+  const status = () => ui.evaluate(() => document.querySelector('.sf-sel-status').textContent);
+  const panel = () => ui.evaluate(() => { const p = document.querySelector('.sf-align'); const b = (a) => p.querySelector(`[data-act="${a}"]`); const out = { hidden: p.hidden || getComputedStyle(p).display === 'none', count: p.querySelector('.sf-align-count')?.textContent ?? '', off: {} }; for (const a of ['align-left', 'align-hcenter', 'align-right', 'align-top', 'align-vcenter', 'align-bottom', 'distribute-horizontal', 'distribute-vertical']) out.off[a] = b(a).disabled; out.snap = p.querySelector('.sf-align-snap').getAttribute('aria-pressed'); return out; });
+  const click = async (act) => { await ui.click(`.sf-align [data-act="${act}"]`); await ui.waitForTimeout(150); };
+  const centreOf = async (id) => { const b = await slideBox(); const q = await boxOf(id); return { x: b.x + q.cx * b.s, y: b.y + q.cy * b.s }; };
+  const pic = await idOf('pic'); const tb = await idOf('textbox');
+  ok(!!pic && !!tb, 'the original elements are found in the drawn slide', [pic, tb]);
+  let p = await panel();
+  ok(!p.hidden && Object.entries(p.off).filter(([k]) => k.startsWith('align-')).every(([, v]) => v) && p.count === '' && p.snap === 'true', 'Native N1: the Align panel is shown on a slide that has original elements even when nothing is selected: the six align buttons are off, no count, Snap on', p);
+  await show(); let c = await centreOf(pic); await ui.mouse.click(c.x, c.y); await ui.waitForTimeout(300); p = await panel();
+  ok((await selId()) === pic && Object.entries(p.off).filter(([k]) => k.startsWith('align-')).every(([, v]) => v === false) && p.off['distribute-horizontal'] && p.off['distribute-vertical'], 'an original element selected: all six align buttons are ON, the distribute buttons stay off (they need three elements made in the preview)', p);
+  const act = await ui.evaluate(() => ({ dup: document.querySelector('.sf-add-dup').disabled, rm: document.querySelector('.sf-add-rm').disabled }));
+  ok(act.dup && act.rm, 'Duplicate and Remove stay off for an original element (unchanged behaviour: they are for elements made in the preview)', act);
+  const rest0 = await others(pic); const b0 = await boxOf(pic);
+  await click('align-left'); let b = await boxOf(pic);
+  ok(Math.abs(b.l) <= 0.6 && Math.abs(b.t - b0.t) <= 0.6 && (await selId()) === pic && /Aligned “pic” to the left edge of the slide \(preview only: not saved\)/.test(await status()), 'real click on Align Left: the picture\'s left edge is at 0 (measured on the screen), its top did not move, it stays selected, the status line says so', [b, await status()]);
+  await click('align-hcenter'); b = await boxOf(pic); ok(Math.abs(b.cx - 480) <= 0.6, 'Center Horizontally: centre at 480', b);
+  await click('align-right'); b = await boxOf(pic); ok(Math.abs(b.r - 960) <= 0.6, 'Align Right: right edge at 960', b);
+  await click('align-top'); b = await boxOf(pic); ok(Math.abs(b.t) <= 0.6, 'Align Top: top edge at 0', b);
+  await click('align-vcenter'); b = await boxOf(pic); ok(Math.abs(b.cy - 270) <= 0.6, 'Center Vertically: centre at 270', b);
+  await click('align-bottom'); b = await boxOf(pic); ok(Math.abs(b.b - 540) <= 0.6 && Math.abs(b.r - 960) <= 0.6, 'Align Bottom: bottom edge at 540 (right edge still 960)', b);
+  await click('align-bottom'); ok(/already aligned to the bottom edge of the slide/.test(await status()), 'aligning an element that is already there says so', await status());
+  ok((await others(pic)) === rest0, 'every other element of the slide is drawn byte for byte as before (only the aligned picture moved)');
+  // another slide and back: the aligned original element keeps its place (it is in the edit-state)
+  const keep = await boxOf(pic); await ui.click('.rendered .film-item >> nth=1'); await idle(); p = await panel();
+  ok(!p.hidden && p.count === '', 'on the other slide (original elements only) the panel is still shown', p);
+  await ui.click('.rendered .film-item >> nth=0'); await idle(); const back = await boxOf(pic);
+  ok(Math.abs(back.l - keep.l) <= 0.6 && Math.abs(back.t - keep.t) <= 0.6, 'coming back to the slide, the aligned original element is where it was aligned', [keep, back]);
+  // real-mouse drags of an original element: snap + guides, Alt, Snap switch
+  await show(); const tb0 = await boxOf(tb); c = await centreOf(tb); await ui.mouse.click(c.x, c.y); await ui.waitForTimeout(250);
+  const sb = await slideBox(); const guides = () => ui.evaluate(() => [...document.querySelectorAll('.rendered-host .sf-guide')].map((g) => [g.dataset.axis, Number(g.dataset.at)]));
+  const dragBy = async (dx, alt) => { const cc = await centreOf(tb); if (alt) await ui.keyboard.down('Alt'); await ui.mouse.move(cc.x, cc.y); await ui.mouse.down(); await ui.mouse.move(cc.x + dx * sb.s / 2, cc.y, { steps: 3 }); await ui.mouse.move(cc.x + dx * sb.s, cc.y, { steps: 3 }); const mid = { g: await guides() }; await ui.mouse.up(); if (alt) await ui.keyboard.up('Alt'); await ui.waitForTimeout(200); return { mid, end: await boxOf(tb), gAfter: await guides() }; };
+  const d1 = await dragBy(-(tb0.l - 3)); // the text box ends 3 pt from the left edge of the slide
+  ok(Math.abs(d1.end.l) <= 0.6 && d1.mid.g.some(([a, v]) => a === 'x' && v === 0) && d1.gAfter.length === 0, 'real mouse: an original text box released 3 pt from the slide edge snaps onto it (guide at x = 0 while the button was down, gone after)', d1);
+  await ui.evaluate(() => document.querySelector('.rendered-host .sf-slide').scrollIntoView({ block: 'center' }));
+  const park = async () => { const q = await boxOf(tb); await dragBy(60 - q.l, true); }; // (Alt: moves it back to 60 pt from the edge without snapping)
+  await park(); const d2 = await dragBy(-57, true);
+  ok(Math.abs(d2.end.l - 3) <= 0.8 && d2.mid.g.length === 0, 'real mouse with Alt held: the same kind of drag ends 3 pt from the edge, NOT snapped, no guide', d2);
+  await ui.click('.sf-align-snap'); await ui.waitForTimeout(150); p = await panel(); await park(); const d3 = await dragBy(-57);
+  ok(p.snap === 'false' && Math.abs(d3.end.l - 3) <= 0.8 && d3.mid.g.length === 0, 'with the Snap switch off an original element is dragged freely: 3 pt from the edge, no guide', [p.snap, d3]);
+  await ui.click('.sf-align-snap'); await ui.waitForTimeout(100);
+  const f1 = await boxOf(tb); const before = await others(tb); await ui.keyboard.press('Control+Shift+L'); await ui.waitForTimeout(150);
+  ok((await others(tb)) === before && same(await boxOf(tb), f1), 'no key combination aligns an original element');
+  ok(requests.every((u) => u.startsWith(BASE) || u.startsWith('blob:') || u.startsWith('data:')), 'nothing was requested outside the app (no upload, no network): aligning and snapping stay in the page', requests.filter((u) => !u.startsWith(BASE) && !u.startsWith('blob:')).slice(0, 3));
+  await ui.close();
+}
+{
+  const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  const ui = await mctx.newPage(); watch(ui, 'phone native: ');
+  await openRendered(ui, 'Align phone native', SEL);
+  await ui.waitForTimeout(700); await ui.waitForFunction(() => !document.querySelector('.sf-frame .status') && document.querySelector('.rendered-host .sf-slide') && !document.querySelector('.sf-add-tb').disabled);
+  const geo = () => ui.evaluate(() => { const s = document.querySelector('.rendered-host .sf-slide').getBoundingClientRect(); const n = [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].find((x) => x.dataset.name === 'pic' || x.getAttribute('aria-label') === 'pic'); const r = n.getBoundingClientRect(); const k = 960 / s.width; return { id: n.dataset.id, l: (r.left - s.left) * k, r: (r.right - s.left) * k, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }; });
+  await ui.evaluate(() => document.querySelector('.rendered-host .sf-slide').scrollIntoView({ block: 'center' })); await ui.waitForTimeout(100);
+  const g0 = await geo(); await ui.touchscreen.tap(g0.x, g0.y); await ui.waitForTimeout(300);
+  const off = await ui.evaluate(() => document.querySelector('.sf-align [data-act="align-left"]').disabled);
+  await ui.evaluate(() => document.querySelector('.sf-align [data-act="align-left"]').scrollIntoView({ block: 'center' })); await ui.waitForTimeout(100); await ui.tap('.sf-align [data-act="align-left"]'); await ui.waitForTimeout(250);
+  const g1 = await geo();
+  ok(off === false && Math.abs(g1.l) <= 0.8, 'phone: tap an original element, tap Align Left: its left edge is at 0', [off, g0.l, g1.l]);
+  await ui.tap('.sf-align [data-act="align-right"]'); await ui.waitForTimeout(250); const g2 = await geo();
+  ok(Math.abs(g2.r - 960) <= 0.8, 'phone: Align Right puts its right edge at 960', g2);
+  await mctx.close();
+}
+
 section('page health');
 ok(consoleErrors.length === 0, 'no console errors / CSP violations during the run', consoleErrors.slice(0, 5));
 

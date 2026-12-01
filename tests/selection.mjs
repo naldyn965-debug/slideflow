@@ -61,7 +61,7 @@ await page.evaluate(() => {
     globalThis.__s?.sel.dispose();
     const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 });
     const changes = []; const moves = []; const resizes = []; const editEvents = [];
-    const sel = sl.attachSelection(hnd, sc, { onChange: (id) => changes.push(id), onMove: (m) => moves.push(m.phase), onResize: (m) => resizes.push(m.phase), onEdit: (m) => editEvents.push({ ...m }), edits: shared ? globalThis.__E : undefined }); // shared: the Phase 3.2.3-B edit-state (globalThis.__E), kept across redraws
+    const sel = sl.attachSelection(hnd, sc, { snap: false, onChange: (id) => changes.push(id), onMove: (m) => moves.push(m.phase), onResize: (m) => resizes.push(m.phase), onEdit: (m) => editEvents.push({ ...m }), edits: shared ? globalThis.__E : undefined }); // shared: the Phase 3.2.3-B edit-state (globalThis.__E), kept across redraws
     globalThis.__s = { hnd, sc, sel, parsed, changes, moves, resizes, editEvents };
     return { slideWidth: sc.width, ids: sc.elements.map((e) => e.id) };
   };
@@ -490,7 +490,7 @@ section('code guards: selection is read-only, CSP-safe and independent of storag
 // ======================================================================================================
 // the real UI: upload, preview, Rendered tab, real mouse and touch input
 section('Rendered tab: mouse, in the real UI');
-async function openRendered(pg, name, file = SEL) {
+async function openRendered(pg, name, file = SEL, { keepSnap = false } = {}) {
   await pg.goto(BASE + '/index.html'); await pg.waitForSelector('.shell');
   await pg.click('text=Templates >> nth=0'); await pg.waitForSelector('.dropzone');
   const [fc] = await Promise.all([pg.waitForEvent('filechooser'), pg.click('.dropzone')]); await fc.setFiles(file);
@@ -498,6 +498,14 @@ async function openRendered(pg, name, file = SEL) {
   await pg.waitForFunction((n) => [...document.querySelectorAll('.tpl h3')].some((x) => x.textContent === n), name);
   await pg.click(`.tpl:has-text("${name}") >> text=Preview`); await pg.waitForSelector('.film-item');
   await pg.click('role=tab[name="Rendered"]'); await pg.waitForSelector('.rendered-host .sf-slide .sf-el');
+  // Native N1: elements of the file now snap while dragged (js/render/selection.js). The drag tests of this file measure EXACT distances, so (like 3.2.7-F did with Alt in tests/elements.mjs) they run with the page's Snap switch off, which restores
+  // the drag exactly as it was before N1; snapping itself is tested in tests/align.mjs.
+  // (A session that checks the idle status line first keeps the switch on and calls snapOff() once it has: switching it writes a status line of its own.)
+  if (!keepSnap) await snapOff(pg);
+}
+async function snapOff(pg) {
+  await pg.waitForFunction(() => { const b = document.querySelector('.sf-align-snap'); return !!b && !b.disabled; });
+  await pg.evaluate(() => { const b = document.querySelector('.sf-align-snap'); if (b.getAttribute('aria-pressed') === 'true') b.click(); });
 }
 const slideBox = (pg) => pg.evaluate(() => { const r = document.querySelector('.rendered-host .sf-slide').getBoundingClientRect(); return { x: r.left, y: r.top, s: r.width / 960 }; });
 const at = async (pg, x, y) => { const b = await slideBox(pg); return [b.x + x * b.s, b.y + y * b.s]; };
@@ -510,7 +518,7 @@ const state = (pg) => pg.evaluate(() => {
 {
   const ui = await ctx.newPage(); watch(ui, 'ui: ');
   await ui.setViewportSize({ width: 1280, height: 900 });
-  await openRendered(ui, 'Selection deck');
+  await openRendered(ui, 'Selection deck', SEL, { keepSnap: true });
   let s = await state(ui);
   ok(s.count === 0 && /Nothing selected/.test(s.status), 'nothing is selected when the Rendered tab opens, and the status line says how to select', s);
   ok(await ui.evaluate(() => ![...document.querySelectorAll('.rendered-host input, .rendered-host textarea, .rendered-host [contenteditable], .rendered-host button[type=submit]')].some((n) => !n.closest('.sf-style-bar, .sf-lib')) && !document.querySelector('.sf-sel-status button')), 'no inputs, no edit or save controls outside the style bar and the Element Library\'s picker (3.2.6-D / 3.2.7-C: the slide and the status line have none)');
@@ -1313,7 +1321,7 @@ let geoRows = []; let geoRects0 = null; let geoSkipped = [];
     const { parsed, scene } = await globalThis.__load(b); const rn = await import('/js/render/render.js'); const sl = await import('/js/render/selection.js');
     const sc = await scene.buildScene(parsed, 0); globalThis.__s?.sel.dispose();
     const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 }); const phases = []; let asked = 0;
-    const sel = sl.attachSelection(hnd, sc, { onMove: (m) => phases.push(m.phase), edits: { forSlide: () => [], resizesForSlide: () => [], textsForSlide: () => [], effectiveText: (e) => e.text, commitText: () => ({ ok: true, edit: null, changed: false }), discardText() {}, commit: () => { asked++; return { ok: false, reason: 'singular' }; }, commitResize: () => ({ ok: true, edit: null, changed: false }), discard() {}, discardResize() {} } }); // Phase 3.2.4-B grew the edit-state contract: the stub has the resize methods too
+    const sel = sl.attachSelection(hnd, sc, { snap: false, onMove: (m) => phases.push(m.phase), edits: { forSlide: () => [], resizesForSlide: () => [], textsForSlide: () => [], effectiveText: (e) => e.text, commitText: () => ({ ok: true, edit: null, changed: false }), discardText() {}, commit: () => { asked++; return { ok: false, reason: 'singular' }; }, commitResize: () => ({ ok: true, edit: null, changed: false }), discard() {}, discardResize() {} } }); // Phase 3.2.4-B grew the edit-state contract: the stub has the resize methods too
     globalThis.__s = { hnd, sc, sel, parsed, changes: [], moves: [] };
     const id = sc.elements.find((e) => e.name === 'front-rect').id; sel.select(id);
     globalThis.__ptr('pointerdown', 350, 240); globalThis.__ptr('pointermove', 410, 280); globalThis.__ptr('pointerup', 410, 280);
@@ -1336,7 +1344,7 @@ let geoRows = []; let geoRects0 = null; let geoSkipped = [];
           const sc = await scene.buildScene(parsed, i); const docs = [...new Set(sc.all.map((e) => e.el.ownerDocument))]; const before = docs.map(ser);
           const w0 = JSON.stringify(sc.all.map((e) => [e.world, e.xfrm]));
           const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 }); const html0 = hnd.root.outerHTML;
-          let sel = sl.attachSelection(hnd, sc, { edits }); const R = hnd.root.getBoundingClientRect();
+          let sel = sl.attachSelection(hnd, sc, { snap: false, edits }); const R = hnd.root.getBoundingClientRect();
           let spot = null;
           for (const e of sc.elements) { if (e.kind === 'group' || e.kind === 'alt' || !hnd.nodes.has(e.id) || !sel.select(e.id)) continue; const r = hnd.nodes.get(e.id).getBoundingClientRect(); for (let a = 1; a < 10 && !spot; a++) for (let c = 1; c < 10 && !spot; c++) { const x = r.left + (r.width * a) / 10; const y = r.top + (r.height * c) / 10; if (sel.pick(x, y) === e.id) spot = { id: e.id, x: x - R.left, y: y - R.top }; } if (spot) break; }
           if (spot) {
@@ -1344,7 +1352,7 @@ let geoRows = []; let geoRects0 = null; let geoSkipped = [];
             ev('pointerdown', spot.x, spot.y); ev('pointermove', spot.x + 21, spot.y + 13); ev('pointerup', spot.x + 21, spot.y + 13);
             if (edits.has(spot.id)) out.committed++;
             sel.dispose(); if (hnd.root.outerHTML !== html0) out.dirty++;
-            sel = sl.attachSelection(hnd, sc, { edits }); // redraw of the same slide: the move is drawn again
+            sel = sl.attachSelection(hnd, sc, { snap: false, edits }); // redraw of the same slide: the move is drawn again
             const o = sel.offset(spot.id); const rec = edits.get(spot.id);
             if (rec && Math.abs(o.dx - rec.slideDelta.dx) < 1e-9 && Math.abs(o.dy - rec.slideDelta.dy) < 1e-9 && hnd.nodes.get(spot.id).style.translate) out.restored++;
           }
@@ -2081,7 +2089,7 @@ let rzDone = [];
     const { parsed, scene } = await globalThis.__load(b); const rn = await import('/js/render/render.js'); const sl = await import('/js/render/selection.js');
     const sc = await scene.buildScene(parsed, 0); globalThis.__s?.sel.dispose();
     const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 }); const phases = []; let asked = 0; let got = null;
-    const sel = sl.attachSelection(hnd, sc, { onResize: (m) => phases.push(m.phase), edits: { forSlide: () => [], resizesForSlide: () => [], textsForSlide: () => [], effectiveText: (e) => e.text, commitText: () => ({ ok: true, edit: null, changed: false }), discardText() {}, commit: () => ({ ok: true }), commitResize: (_s, _i, f) => { asked++; got = f; return { ok: false, reason: 'singular' }; }, discard() {}, discardResize() {} } });
+    const sel = sl.attachSelection(hnd, sc, { snap: false, onResize: (m) => phases.push(m.phase), edits: { forSlide: () => [], resizesForSlide: () => [], textsForSlide: () => [], effectiveText: (e) => e.text, commitText: () => ({ ok: true, edit: null, changed: false }), discardText() {}, commit: () => ({ ok: true }), commitResize: (_s, _i, f) => { asked++; got = f; return { ok: false, reason: 'singular' }; }, discard() {}, discardResize() {} } });
     globalThis.__s = { hnd, sc, sel, parsed, changes: [], moves: [], resizes: [] };
     const id = sc.elements.find((e) => e.name === 'front-rect').id; const r = globalThis.__resizeBy('front-rect', 'se', 40, 20);
     return { phases, asked, got, size: sel.size(id), scaled: hnd.root.querySelectorAll('.sf-el[style*="scale("]').length, dragging: sel.dragging, r };
@@ -2092,7 +2100,7 @@ let rzDone = [];
     const { parsed, scene } = await globalThis.__load(b); const rn = await import('/js/render/render.js'); const sl = await import('/js/render/selection.js');
     const sc = await scene.buildScene(parsed, 0); globalThis.__s?.sel.dispose(); const calls = [];
     const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 });
-    const sel = sl.attachSelection(hnd, sc, { edits: { forSlide: () => [], resizesForSlide: () => [], textsForSlide: () => [], effectiveText: (e) => e.text, commitText: () => ({ ok: true, edit: null, changed: false }), discardText() {}, commit: () => ({ ok: true }), commitResize: (s, i, f) => { calls.push([s === sc, i, f && { ...f }]); return { ok: true }; }, discard() {}, discardResize() {} } });
+    const sel = sl.attachSelection(hnd, sc, { snap: false, edits: { forSlide: () => [], resizesForSlide: () => [], textsForSlide: () => [], effectiveText: (e) => e.text, commitText: () => ({ ok: true, edit: null, changed: false }), discardText() {}, commit: () => ({ ok: true }), commitResize: (s, i, f) => { calls.push([s === sc, i, f && { ...f }]); return { ok: true }; }, discard() {}, discardResize() {} } });
     globalThis.__s = { hnd, sc, sel, parsed, changes: [], moves: [], resizes: [] }; globalThis.__resizeBy('front-rect', 'se', 40, 20); globalThis.__resizeBy('front-rect', 'se', -40, -20);
     return { calls, id: sc.elements.find((e) => e.name === 'front-rect').id };
   }, b64(SEL));
@@ -2135,7 +2143,7 @@ let rzDone = [];
           const sc = await scene.buildScene(parsed, i); const docs = [...new Set(sc.all.map((e) => e.el.ownerDocument))]; const before = docs.map(ser);
           const w0 = JSON.stringify(sc.all.map((e) => [e.world, e.xfrm]));
           const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 }); const html0 = hnd.root.outerHTML;
-          let sel = sl.attachSelection(hnd, sc, { edits }); const R = hnd.root.getBoundingClientRect();
+          let sel = sl.attachSelection(hnd, sc, { snap: false, edits }); const R = hnd.root.getBoundingClientRect();
           const ev = (t, x, y) => hnd.root.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerType: 'mouse', isPrimary: true, pointerId: 1, button: 0, buttons: t === 'pointerup' ? 0 : 1, clientX: R.left + x, clientY: R.top + y }));
           let hit = null;
           for (const e of sc.elements) {
@@ -2149,7 +2157,7 @@ let rzDone = [];
             out.committed++; const rec = edits.getResize(hit); const fr = edits.frame(hit);
             if (!(rec && [rec.extent.w, rec.extent.h, rec.position.x, rec.position.y, fr.x, fr.y, fr.w, fr.h].every(Number.isFinite) && rec.extent.w >= 0 && rec.extent.h >= 0)) out.bad++;
             sel.dispose(); if (hnd.root.outerHTML !== html0) out.dirty++;
-            sel = sl.attachSelection(hnd, sc, { edits }); // a redraw of the same slide: the resize is drawn again
+            sel = sl.attachSelection(hnd, sc, { snap: false, edits }); // a redraw of the same slide: the resize is drawn again
             const s = sel.size(hit);
             if (Math.abs(s.w - rec.slideFrame.w) < 1e-9 && Math.abs(s.h - rec.slideFrame.h) < 1e-9 && (s.dw || s.dh) && /scale\(/.test(hnd.nodes.get(hit).style.transform)) out.restored++;
           }
@@ -2766,7 +2774,7 @@ await page.evaluate(() => {
       for (let i = 0; i < parsed.slides.length; i++) {
         try {
           const sc = await scene.buildScene(parsed, i); const docs = [...new Set(sc.all.map((e) => e.el.ownerDocument))]; const before = docs.map(ser);
-          const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 }); const model0 = JSON.stringify(sc.all.map((e) => [e.world, e.xfrm, e.text])); /* (taken after the renderer, which annotates the text itself) */ const sel = sl.attachSelection(hnd, sc, { edits }); const ev0 = JSON.stringify([edits.version, edits.size]);
+          const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 }); const model0 = JSON.stringify(sc.all.map((e) => [e.world, e.xfrm, e.text])); /* (taken after the renderer, which annotates the text itself) */ const sel = sl.attachSelection(hnd, sc, { snap: false, edits }); const ev0 = JSON.stringify([edits.version, edits.size]);
           for (const e of sc.elements) {
             if (!sel.select(e.id)) continue; const node = hnd.nodes.get(e.id); const v = tm.textEditability(e, { node, resized: false }); const html0 = hnd.root.outerHTML;
             const r1 = sel.beginEdit(e.id); if (v.ok !== r1.ok) out.errors.push(i + ':' + e.name + ' verdict differs');
@@ -3172,7 +3180,7 @@ section('text commit (Phase 3.2.5-B): kept in the temporary edit-state, formatti
         try {
           const sc = await scene.buildScene(parsed, i); const docs = [...new Set(sc.all.map((e) => e.el.ownerDocument))]; const before = docs.map(ser);
           const hnd = await rn.renderSlide(sc, document.getElementById('sf-host'), { width: 960 }); const model0 = JSON.stringify(sc.all.map((e) => [e.world, e.xfrm, e.text]));
-          let last = null; const sel = sl.attachSelection(hnd, sc, { edits, onEdit: (m) => { if (m.phase === 'end') last = m; } });
+          let last = null; const sel = sl.attachSelection(hnd, sc, { snap: false, edits, onEdit: (m) => { if (m.phase === 'end') last = m; } });
           for (const e of sc.elements) {
             if (!sel.select(e.id)) continue; const node = hnd.nodes.get(e.id); if (!tm.textEditability(e, { node, resized: false }).ok) continue; const html0 = node.outerHTML;
             sel.beginEdit(e.id); document.execCommand('insertText', false, 'تجربة x'); const typed = (sel.editText() || []).some((t) => t.includes('تجربة x')); sel.endEdit(); out.edited++;
@@ -4086,7 +4094,7 @@ section('Phase 3.2.6-E: integration audit (upload -> select -> text edit -> styl
 {
   const P326 = path.join(FX, 'p326a-styles.pptx');
   const ui = await ctx.newPage(); watch(ui, 'audit E: '); await ui.setViewportSize({ width: 1280, height: 1000 });
-  await openRendered(ui, 'Audit E deck', SEL);
+  await openRendered(ui, 'Audit E deck', SEL, { keepSnap: true });
   const settle = () => ui.waitForTimeout(250);
   const ctl = (k) => ui.locator(`.sf-style-bar [data-ctl="${k}"]`);
   const click = async (x, y) => { await ui.mouse.click(...(await at(ui, x, y))); await ui.waitForTimeout(80); };
@@ -4104,6 +4112,8 @@ section('Phase 3.2.6-E: integration audit (upload -> select -> text edit -> styl
   const store = () => ui.evaluate(async () => ({ ls: JSON.stringify({ ...localStorage }), dbs: ((await indexedDB.databases?.()) || []).map((d) => d.name).sort().join() }));
   let g = await page_(); const file1 = await snap('textbox'); const store0 = await store();
   ok(g.slides === 1 && g.sel === 0 && g.idle && /Nothing selected/.test(g.status) && file1.text === 'Label' && !file1.bold && file1.size === 18, 'upload -> Rendered: one slide, nothing selected, the bar idle, the file\'s values on screen', { g, file1 });
+
+  await snapOff(ui); // (Native N1: this session moves and resizes by exact distances further down)
 
   // select -> text edit (caret at the end, type) -> bold from the bar ends the edit and keeps the text
   await click(100, 320); await settle(); await ui.mouse.dblclick(...(await at(ui, 100, 320))); await ui.waitForTimeout(100);
