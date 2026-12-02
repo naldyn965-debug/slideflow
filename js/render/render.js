@@ -318,7 +318,7 @@ export async function renderSlide(scene, host, opts = {}) {
   const bgSupport = scene.backgroundFill.type === 'pattern' ? 'approximated' : scene.backgroundFill.type === 'gradient' && scene.backgroundFill.kind === 'path' ? 'approximated' : scene.backgroundFill.type === 'image' && (scene.backgroundFill.external || scene.backgroundFill.missing || scene.backgroundFill.tile) ? 'approximated' : 'native';
   const layers = {};
   for (const e of scene.all) {
-    if (!e.rendered || !e.world || e.kind === 'alt') continue;
+    if (e.deleted || !e.rendered || !e.world || e.kind === 'alt') continue; // (Native N2: an original element deleted in the preview is not drawn at all)
     const node = await renderElement(ctx, e);
     root.append(node);
     layers[e.origin] = (layers[e.origin] || 0) + 1;
@@ -411,11 +411,12 @@ export async function renderSlide(scene, host, opts = {}) {
 
 /** Support summary of everything on the slide (elements of every layer, undrawn alternatives and unplaced elements included). */
 export function renderReport(scene, bgSupport = 'native', layers = {}) {
-  const counts = { native: 0, approximated: 0, opaque: 0 }; const byKind = {}; const issues = [];
+  const counts = { native: 0, approximated: 0, opaque: 0 }; const byKind = {}; const issues = []; let total = 0;
   for (const e of scene.all) {
-    counts[e.support]++;
+    if (e.deleted) continue; // (Native N2) a deleted element is not on the slide any more: it is in no count and in no list
+    total++; counts[e.support]++;
     (byKind[e.kind] ||= { native: 0, approximated: 0, opaque: 0 })[e.support]++;
     if (e.support !== 'native') issues.push({ id: e.id, kind: e.kind, name: e.name, support: e.support, reasons: e.reasons.map((r) => r.text) });
   }
-  return { counts, byKind, issues, background: bgSupport, unplaced: scene.unplaced.map((e) => e.id), layers, total: scene.all.length };
+  return { counts, byKind, issues, background: bgSupport, unplaced: scene.unplaced.filter((e) => !e.deleted).map((e) => e.id), layers, total };
 }

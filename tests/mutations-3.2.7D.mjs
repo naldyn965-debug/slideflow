@@ -66,7 +66,7 @@ const MUTATIONS = [
   M('key-del-shift', R, "&& !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;\n    if (!dup", "&& !e.ctrlKey && !e.metaKey && !e.altKey;\n    if (!dup", 'Shift+Delete removes'),
   M('key-prevent', R, 'e.preventDefault(); // (Ctrl+D would', '// (Ctrl+D would', 'the browser\'s own Ctrl+D (bookmark) / Backspace (back) still happens'),
   M('key-repeat', R, 'if (dup) { if (!e.repeat) duplicateSelected(); return; }', 'if (dup) { duplicateSelected(); return; }', 'a key held down makes many copies'),
-  M('key-del-file', R, "if (edits.isAdded(sel.id)) removeSelected(); else if (!addBtns[0].disabled) refuse('The elements of the file cannot be removed", "if (edits.isAdded(sel.id)) removeSelected(); else if (false) refuse('The elements of the file cannot be removed", 'Delete on a file element says nothing'),
+  M('key-del-file', R, "    removeSelected(); // (an element made in the preview, or, Native N2", "    if (edits.isAdded(sel.id)) removeSelected(); // (an element made in the preview, or, Native N2", 'Delete on a file element does nothing (the rule before Native N2)'),
   M('key-dispose', R, "document.removeEventListener('keydown', onKey); el.removeEventListener('pointerdown'", "el.removeEventListener('pointerdown'", 'the key listener outlives the dialog'),
   M('key-listen', R, "document.addEventListener('keydown', onKey);", "el.addEventListener('keydown', onKey);", 'the listener is on the panel: keys with the focus elsewhere in the dialog are lost'),
 ];

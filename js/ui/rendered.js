@@ -37,25 +37,27 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   // Phase 3.2.7-A/B: what the preview can add to a slide (a text box and five shapes) and the button that removes an added element
   const ADD = [['textbox', 'Add text box'], ['rect', 'Rectangle'], ['roundRect', 'Rounded rectangle'], ['ellipse', 'Ellipse'], ['line', 'Line'], ['arrow', 'Arrow']];
   const addBtns = ADD.map(([kind, label]) => h('button', { type: 'button', class: `btn ${kind === 'textbox' ? 'sf-add-tb' : 'sf-add-sh'}`, 'data-act': kind === 'textbox' ? 'add-textbox' : 'add-shape', 'data-shape': kind, disabled: true, onclick: () => addElement(kind) }, label));
-  const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, title: 'Remove the selected element (Delete)', 'aria-keyshortcuts': 'Delete Backspace', onclick: () => removeSelected() }, 'Remove');
+  const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, title: 'Remove the selected element (Delete). An element of the file is only removed in this preview: the file is not changed.', 'aria-keyshortcuts': 'Delete Backspace', onclick: () => removeSelected() }, 'Remove');
   const dupBtn = h('button', { type: 'button', class: 'btn sf-add-dup', 'data-act': 'duplicate-added', disabled: true, title: 'Duplicate the selected element (Ctrl+D, or Cmd+D on a Mac)', 'aria-keyshortcuts': 'Control+D Meta+D', onclick: () => duplicateSelected() }, 'Duplicate'); // Phase 3.2.7-D
   const lib = elementLibrary({ onInsert: (icon) => addIcon(icon) }); // Phase 3.2.7-C: the Element Library (a searchable panel of icons); its button sits in the row of the add buttons, its panel floats under that row
   const layers = layersPanel({ onSelect: (id) => selectLayer(id), onOrder: (id, op) => reorderLayer(id, op), onMove: (id, to) => reorderLayer(id, to) }); // Phase 3.2.7-E: the layers panel (the elements made in the preview, top layer first) and the arrange buttons; the order itself is the edit-state's
   const align = alignPanel({ onAlign: (mode) => alignSelected(mode), onDistribute: (axis) => distributeSlide(axis), onSnap: (on) => setSnap(on) }); // Phase 3.2.7-F: align the selected element made in the preview to the slide, distribute the elements made on it, the Snap switch; the move itself is the selection controller's
   const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); layers.setEnabled(!off); align.setEnabled(!off); if (off) { removeBtn.disabled = true; dupBtn.disabled = true; } };
-  const setActs = (id) => { const on = !!(id && edits.isAdded(id)); removeBtn.disabled = !on; dupBtn.disabled = !on; }; // Duplicate and Remove work on the elements made in the preview only
+  const setActs = (id) => { removeBtn.disabled = !id; dupBtn.disabled = !(id && edits.isAdded(id)); }; // Remove works on any selected element (Native N2: also the file's own, in the preview only); Duplicate on the elements made in the preview only
   const bar = styleBar({ edits }); // Phase 3.2.6-D: the style controls of the selected element (they call the controller's style(); the slide's notes are refreshed after every change)
   const el = h('div', { class: 'preview rendered', 'data-rendered': 'true' },
     film,
-    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies and Remove (Delete) deletes an element you added. Preview only: nothing is saved.')), bar.el, note, selNote, layers.el, align.el),
+    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies an element you added. Remove (Delete) deletes any selected element, also one of the file (in this preview only: the file is not changed). Nothing is saved.')), bar.el, note, selNote, layers.el, align.el),
     details);
 
+  /** What a scene was built from besides the file (Native N2): the elements made on the slide and the ids of its original elements deleted in the preview. A scene whose signature is not this one is built again. */
+  const sigOf = (part) => JSON.stringify([edits.addedFor(part), edits.deletedFor(part).map((r) => r.id)]);
   const mark = (i, still = false) => [...film.children].forEach((li, k) => { const b = li.firstChild; b.setAttribute('aria-current', String(k === i)); if (k === i && visible && !still) b.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); });
 
   function describe(rep, fonts, scene) {
     const total = rep.total || 0;
     const badge = (lv) => h('span', { class: 'sf-badge', 'data-support': lv }, LEVEL[lv]);
-    const hidden = scene.all.filter((e) => e.hidden).length;
+    const hidden = scene.all.filter((e) => e.hidden && !e.deleted).length;
     const issues = rep.issues;
     return [
       h('h3', {}, `Slide ${index + 1}, rendered`),
@@ -95,9 +97,9 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     frame.replaceChildren(h('p', { class: 'status' }, spinner(), 'Rendering slide…'));
     try {
       await loadStyles();
-      const part = parsed.slides[i].part; const sg = JSON.stringify(edits.addedFor(part)); // Phase 3.2.7-A: a scene built before the slide's text boxes changed is built again
+      const part = parsed.slides[i].part; const sg = sigOf(part); // Phase 3.2.7-A: a scene built before the slide's text boxes changed is built again (Native N2: or before one of its original elements was deleted)
       let scene = scenes.get(i); if (scene && scene.addedSig !== sg) scene = null;
-      if (!scene) { scene = await buildScene(parsed, i, { added: edits.addedFor(part) }); scene.addedSig = sg; scenes.set(i, scene); }
+      if (!scene) { scene = await buildScene(parsed, i, { added: edits.addedFor(part), deleted: edits.deletedFor(part) }); scene.addedSig = sg; scenes.set(i, scene); }
       if (my !== token) return;
       handle?.dispose(); ro?.disconnect();
       const holder = h('div', { class: 'sf-holder' });
@@ -110,7 +112,8 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
         handle.fitText();
         const rep = handle.report();
         const made = scene.elements.filter((e) => e.added).length;
-        note.textContent = `${plural(rep.counts.native + rep.counts.approximated + rep.counts.opaque, 'element')} drawn from the file${made ? ` (${plural(made, 'new element')} included)` : ''}: ${rep.counts.native} native, ${rep.counts.approximated} approximated, ${rep.counts.opaque} not drawn.`;
+        const gone = scene.elements.filter((e) => e.deleted && e.kind !== 'group' && e.kind !== 'alt').length; // Native N2: original elements deleted in the preview (the file still has them)
+        note.textContent = `${plural(rep.counts.native + rep.counts.approximated + rep.counts.opaque, 'element')} drawn from the file${made ? ` (${plural(made, 'new element')} included)` : ''}: ${rep.counts.native} native, ${rep.counts.approximated} approximated, ${rep.counts.opaque} not drawn.${gone ? ` ${plural(gone, 'element')} of the file ${gone === 1 ? 'is' : 'are'} deleted in the preview (the file is not changed).` : ''}`;
         details.replaceChildren(...describe(rep, rep.fonts, scene));
       };
       let pendingFit = false; // a resize of the frame while text is being edited is applied when the mode ends (re-fitting text under the caret would make it jump)
@@ -260,7 +263,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     if (!dup && !del) return;
     e.preventDefault(); // (Ctrl+D would add a bookmark, Backspace could go back)
     if (dup) { if (!e.repeat) duplicateSelected(); return; } // (a key held down makes one copy)
-    if (edits.isAdded(sel.id)) removeSelected(); else if (!addBtns[0].disabled) refuse('The elements of the file cannot be removed (only elements added in the preview can)');
+    removeSelected(); // (an element made in the preview, or, Native N2, an element of the file: the same function as the button)
   }
   document.addEventListener('keydown', onKey);
   // A press in the panel (the slide, the style bar, the button) is finished before a redraw caused by a new box's edit begins: that redraw would disable and unbind the controls under the pointer.
@@ -268,12 +271,28 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const onDown = () => { pressing = true; };
   const onUp = () => { setTimeout(() => { pressing = false; for (const f of afterPress.splice(0)) f(); }, 0); };
   el.addEventListener('pointerdown', onDown, true); document.addEventListener('pointerup', onUp, true); document.addEventListener('pointercancel', onUp, true);
-  /** Remove the selected element when it is one the preview added (the file's own elements are never removed). */
+  /**
+   * Remove the selected element. An element the preview added is removed with everything kept for it (removeAdded, as before). An ORIGINAL element of the file (Native N2) is deleted in the edit-state only (deleteNative): the file, the
+   * parsed XML and the scene are untouched, the slide is drawn again without it (and without any group it leaves empty), nothing is selected, and the status line says what went with it and which connectors were left unattached.
+   */
   function removeSelected() {
-    const id = sel && sel.id; if (!id || !edits.isAdded(id)) return;
-    const name = scenes.get(index)?.byId.get(id)?.name; sel.endEdit('api');
-    if (!edits.removeAdded(id)) return;
-    picked = null; autoEdit = null; pendingNote = `Removed ${name ? `“${name}”` : 'the element'}.`;
+    const id = sel && sel.id; if (!id) return;
+    const scene = scenes.get(index); const name = scene?.byId.get(id)?.name;
+    if (edits.isAdded(id)) {
+      sel.endEdit('api');
+      if (!edits.removeAdded(id)) return;
+      picked = null; autoEdit = null; pendingNote = `Removed ${name ? `“${name}”` : 'the element'}.`;
+      draw(index);
+      return;
+    }
+    if (!scene || !visible || !handle || addBtns[0].disabled) return;
+    sel.endEdit('api'); // a text edit in progress keeps its draft first (the deletion then drops it with the other records of the element)
+    const r = edits.deleteNative(scene, id);
+    if (!r.ok) return refuse('This element could not be removed');
+    const emptied = r.records.filter((x) => x.role === 'emptied').length;
+    const loose = new Set(edits.deletionReport(scene).connectors.filter((c) => r.ids.includes(c.target)).map((c) => c.connector)).size; // connectors of the file that were attached to what was deleted
+    picked = null; autoEdit = null;
+    pendingNote = `Removed ${name ? `“${name}” ` : 'the element '}from the preview (the file is not changed; nothing is saved).${emptied ? ` The ${plural(emptied, 'group')} it left empty ${emptied === 1 ? 'was' : 'were'} removed too.` : ''}${loose ? ` ${plural(loose, 'connector')} that ${loose === 1 ? 'was' : 'were'} attached to it stay${loose === 1 ? 's' : ''} in place, no longer attached.` : ''}`;
     draw(index);
   }
   /** Text edit mode of a box just made: the styles of the slide are still being drawn for a moment after it is attached (the controller refuses edit mode meanwhile), so it is tried again shortly. */
@@ -289,7 +308,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const run = () => {
       if (m.empty && !edits.removeAdded(m.id)) return; // (already removed by an earlier call: nothing more to do)
       if (m.empty) { if (picked && picked.id === m.id) picked = null; if (autoEdit === m.id) autoEdit = null; if (visible && index === i) pendingNote = 'Empty text box removed.'; }
-      if (visible && index === i && scenes.get(i)?.addedSig !== JSON.stringify(edits.addedFor(parsed.slides[i].part))) draw(i);
+      if (visible && index === i && scenes.get(i)?.addedSig !== sigOf(parsed.slides[i].part)) draw(i);
       else if (pendingNote && visible && index === i) { selNote.textContent = pendingNote; pendingNote = null; }
     };
     setTimeout(() => (pressing ? afterPress.push(run) : run()), 0);

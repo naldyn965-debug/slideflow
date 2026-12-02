@@ -50,6 +50,14 @@
 // 'forward' | 'backward' | an index): it only moves the record inside the list of its own slide, nothing else (no id, frame, text, style, move or resize changes; the elements of the file are not in the list and are never
 // reordered, so they stay below). A change counts as a change of the content (version) and of the slide's added elements, so a scene built before it is built again.
 //
+// DELETIONS OF ORIGINAL ELEMENTS (Native N2). The elements of the file can be deleted in the preview. A deletion is a record in a fifth map (one per deleted element id), and NOTHING else changes: the PPTX XML, the parsed
+// documents and the Scene Model keep the element (a scene built again from the file has it, flagged `deleted` by buildScene when it is given these records), so the deletion is temporary, lives and dies with the open preview, and
+// is what a later export reads. A record is { id, part, slideIndex, xmlId, tag, kind, name, parentId, role, cause }: role = 'target' (the element the person deleted), 'descendant' (inside a deleted group / alternate-content wrapper)
+// or 'emptied' (a group or wrapper whose last drawn child was deleted: it goes too, as in PowerPoint); cause = the id the person deleted. js/model/native-delete.js decides what one deletion covers and reports what the file still says
+// about the deleted elements (connector ends, animation targets, relationship ids): deletionReport(scene). Everything kept for a deleted element (move, resize, text edit, style edit) is dropped with it, exactly as removeAdded does for an
+// element made in the preview, and no later move / resize / text / style commit is accepted for it (reason 'deleted'), so no record can point at a deleted element. Elements made in the preview are not deleted here (removeAdded); an element
+// of the file that is deleted keeps its xml id taken (the scene still has it), so a new element never reuses the id a connector or an animation of the file may still name. There is no undo yet.
+//
 // Why the local move is exact: an element's world matrix is W = M * Lm, with M = parent child space -> slide and Lm = the element's own box transform (translate to its centre, rotate,
 // flip). Moving the box by l in the parent space gives W' = T(L * l) * W where L is the linear part of M (M's translation drops out). So the slide move d is reached by l = L^-1 * d: the
 // group's rotation, flips and (non-uniform) scale are undone exactly, and the element's OWN rotation and flips never enter (they act about its centre, which only translates).
@@ -59,6 +67,7 @@ import { localMatrix, mul } from './scene.js';
 import { MIN_PT, FLAT_PT, MAX_TIMES, SAME_PT } from './resize-limits.js';
 import { paraRtl, isBlankText, defaultFrame, shapeFrame, ADDED_KINDS, ICON_KIND, KIND_LABEL } from './textbox.js';
 import { validateIcon, iconFrame } from './icons.js';
+import { planDelete, referenceReport } from './native-delete.js';
 
 const E = 12700;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -213,6 +222,7 @@ export function createEditState() {
   const texts = new Map(); // element id -> text record (Phase 3.2.5-B)
   const styles = new Map(); // element id -> style record (Phase 3.2.6-A)
   const added = new Map(); // element id -> record of a new text box (Phase 3.2.7-A) or shape (3.2.7-B): { id, part, xmlId, kind, name, x, y, w, h (EMU), paras: [{ text, rtl }] (text boxes only) }; the element's own content, see js/model/textbox.js
+  const deleted = new Map(); // element id -> record of an ORIGINAL element deleted in the preview (Native N2, see the header): { id, part, slideIndex, xmlId, tag, kind, name, parentId, role, cause }
   let version = 0; // counts every change of the content, so "nothing was written" is checkable
   /** The record of a new element on the slide of `scene` (shared by addElement and addIcon): a free xml id above every id of the slide and of the elements made on it, the frame from `frameOf(n)` (n = how many were made on this slide), and the fields from `extra(xmlId)` ({ name, ... }). */
   const makeAdded = (scene, kind, frameOf, extra) => {
@@ -234,6 +244,7 @@ export function createEditState() {
     commit(scene, id, dx, dy) {
       const e = scene?.byId?.get(id);
       if (!e || e.origin !== 'slide' || e.kind === 'group' || e.kind === 'alt') return { ok: false, reason: 'not-movable' };
+      if (deleted.has(id)) return { ok: false, reason: 'deleted' };
       if (!num(dx) || !num(dy)) return { ok: false, reason: 'invalid' };
       if (!dx && !dy) { const had = moves.delete(id); if (had) version++; return { ok: true, edit: null, changed: had }; }
       const local = toLocalDelta(e, dx, dy);
@@ -258,6 +269,7 @@ export function createEditState() {
     commitResize(scene, id, frame) {
       const e = scene?.byId?.get(id);
       if (!e || e.origin !== 'slide' || e.kind === 'group' || e.kind === 'alt') return { ok: false, reason: 'not-resizable' };
+      if (deleted.has(id)) return { ok: false, reason: 'deleted' };
       if (frame == null) { const had = resizes.delete(id); if (had) version++; return { ok: true, edit: null, changed: had }; }
       if (!['w', 'h', 'tx', 'ty'].every((k) => num(frame[k])) || frame.w < 0 || frame.h < 0) return { ok: false, reason: 'invalid' }; // a flat axis (a line's zero height) is 0 and valid; a scaled axis is checked against the limits below
       const W = e.world;
@@ -296,6 +308,7 @@ export function createEditState() {
     commitText(scene, id, draft) {
       const e = scene?.byId?.get(id);
       if (!e || e.origin !== 'slide' || e.tag !== 'sp' || e.kind !== 'shape' || !e.text || !e.text.paras) return { ok: false, reason: 'not-editable' };
+      if (deleted.has(id)) return { ok: false, reason: 'deleted' };
       if (!draft || !Array.isArray(draft.paras)) return { ok: false, reason: 'invalid' };
       const out = [];
       for (const dp of draft.paras) {
@@ -341,6 +354,7 @@ export function createEditState() {
       const e = scene?.byId?.get(id);
       const shape = e && e.origin === 'slide' && e.tag === 'sp' && e.kind === 'shape'; const connector = e && e.origin === 'slide' && e.tag === 'cxnSp' && e.kind === 'line';
       if (!shape && !connector) return { ok: false, reason: 'not-styleable' };
+      if (deleted.has(id)) return { ok: false, reason: 'deleted' };
       const old = styles.get(id) || null;
       const p = parsePatch(patch, old); if (!p.ok) return p;
       const st = styleOf(e);
@@ -405,7 +419,7 @@ export function createEditState() {
     },
     /** A copy of the record of an element, or null. */
     get(id) { const r = moves.get(id); return r ? copy(r) : null; },
-    has(id) { return moves.has(id) || resizes.has(id) || texts.has(id) || styles.has(id); },
+    has(id) { return moves.has(id) || resizes.has(id) || texts.has(id) || styles.has(id) || deleted.has(id); },
     /** Copies of the records of one slide part (e.g. 'ppt/slides/slide1.xml'). */
     forSlide(part) { return [...moves.values()].filter((r) => r.part === part).map(copy); },
     /** Copies of every record, in the order the elements were first moved. */
@@ -497,12 +511,43 @@ export function createEditState() {
     },
     /** Delete a box with everything kept for it (its move, resize and style too). */
     removeAdded(id) { if (!added.delete(id)) return false; moves.delete(id); resizes.delete(id); texts.delete(id); styles.delete(id); version++; return true; },
+    /**
+     * Delete an ORIGINAL element of the slide of `scene` (Native N2; see the header and js/model/native-delete.js). Records the element, everything inside it and every group / alternate-content wrapper it leaves empty, and drops
+     * the move, resize, text and style records of all of them. Nothing in the file, the parsed documents or the scene is written: the records are all there is. Returns { ok: true, id, ids (every id recorded by this call, the
+     * target first), records (copies) } or { ok: false, reason } with NOTHING changed: 'no-slide', 'added' (an element made in the preview: removeAdded), 'unknown', 'not-slide' (a master / layout shape), 'already', 'not-drawn',
+     * 'unplaced' (see planDelete).
+     */
+    deleteNative(scene, id) {
+      if (!scene || !scene.byId || !scene.part) return { ok: false, reason: 'no-slide' };
+      if (added.has(id)) return { ok: false, reason: 'added' };
+      const gone = new Set([...deleted.values()].filter((r) => r.part === scene.part).map((r) => r.id));
+      const plan = planDelete(scene, id, gone); if (!plan.ok) return plan;
+      const made = [];
+      for (const x of plan.ids) {
+        if (deleted.has(x.id)) continue;
+        const e = scene.byId.get(x.id);
+        const rec = { id: x.id, part: e.part, slideIndex: scene.index, xmlId: e.xmlId, tag: e.tag, kind: e.kind, name: e.name, parentId: e.parentId || null, role: x.role, cause: id };
+        deleted.set(x.id, rec); made.push(rec.id);
+        moves.delete(x.id); resizes.delete(x.id); texts.delete(x.id); styles.delete(x.id);
+      }
+      version++;
+      return { ok: true, id, ids: made, records: made.map((k) => ({ ...deleted.get(k) })) };
+    },
+    /** True when an ORIGINAL element was deleted in the preview (Native N2). */
+    isDeleted(id) { return deleted.has(id); },
+    /** A copy of the deletion record of an element, or null. */
+    getDeleted(id) { const r = deleted.get(id); return r ? { ...r } : null; },
+    /** Copies of the deletion records of one slide part, in the order they were made (the element a call deleted first, then what went with it). */
+    deletedFor(part) { return [...deleted.values()].filter((r) => r.part === part).map((r) => ({ ...r })); },
+    listDeleted() { return [...deleted.values()].map((r) => ({ ...r })); },
+    /** What the file still says about the elements deleted on the slide of `scene`: { connectors, animations, rels } (see referenceReport). Read from the file's XML each time, so it is never out of date. */
+    deletionReport(scene) { return referenceReport(scene, new Set([...deleted.values()].filter((r) => scene && r.part === scene.part).map((r) => r.id))); },
     /** Forget every edit of one element, its move, its resize, its text and its style (it is back at its file frame, text and style). */
     discard(id) { const a = moves.delete(id); const b = resizes.delete(id); const c = texts.delete(id); const d = styles.delete(id); if (a || b || c || d) version++; },
     /** Forget every move, every resize, every text edit and every style edit, and every new text box (the deck is closing). */
-    clear() { if (moves.size || resizes.size || texts.size || styles.size || added.size) version++; moves.clear(); resizes.clear(); texts.clear(); styles.clear(); added.clear(); },
-    /** The number of elements that hold a committed move, a committed resize, a committed text edit or a committed style edit. */
-    get size() { return new Set([...moves.keys(), ...resizes.keys(), ...texts.keys(), ...styles.keys()]).size; },
+    clear() { if (moves.size || resizes.size || texts.size || styles.size || added.size || deleted.size) version++; moves.clear(); resizes.clear(); texts.clear(); styles.clear(); added.clear(); deleted.clear(); },
+    /** The number of elements that hold a committed move, a committed resize, a committed text edit, a committed style edit or a deletion (Native N2). */
+    get size() { return new Set([...moves.keys(), ...resizes.keys(), ...texts.keys(), ...styles.keys(), ...deleted.keys()]).size; },
     get version() { return version; },
   };
 }

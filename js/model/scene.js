@@ -275,8 +275,9 @@ function layerElements(ctx, part, doc, origin, rels, layoutDoc, masterDoc, z, ad
   return { origin, part, rels, elements: keep, byId: st.byId, unplaced: st.unplaced };
 }
 
-/** Build the scene of one slide. `index` is the 0-based position in parsed.slides. */
-export async function buildScene(parsed, index, { added = null } = {}) {
+/** Build the scene of one slide. `index` is the 0-based position in parsed.slides. `added` = the text boxes / shapes / icons made on it in the preview; `deleted` (Native N2) = the ids (or records with an `id`) of its ORIGINAL elements deleted in the preview:
+ *  they stay in the scene (byId, elements, all: the XML is untouched and their ids stay taken) and are only flagged `deleted: true`, which the renderer, the selection and the reports honour. */
+export async function buildScene(parsed, index, { added = null, deleted = null } = {}) {
   const ctx = await deckContext(parsed);
   const ps = parsed.slides[index];
   if (!ps) throw new RangeError(`No slide at index ${index}`);
@@ -311,6 +312,7 @@ export async function buildScene(parsed, index, { added = null } = {}) {
 
   const byId = new Map(); const all = [];
   for (const l of layers) { for (const [k, v] of l.byId) byId.set(k, v); all.push(...l.elements); }
+  if (deleted && deleted.length) for (const d of deleted) { const e = byId.get(typeof d === 'string' ? d : d && d.id); if (e && e.origin === 'slide') e.deleted = true; } // Native N2: flagged, not removed
   return {
     parsed, index, part: ps.part, width: parsed.width, height: parsed.height, doc, rels, layoutPart: layout?.path || null, masterPart: master?.path || null,
     cx, layout, master, hidden: ps.hidden, layers, background, elements: slideLayer.elements, all, byId, unplaced: slideLayer.unplaced,
@@ -325,7 +327,7 @@ export const relsOf = (scene, e) => scene.layers.find((l) => l.part === e.part)?
 /** Counts of slide elements by support level and kind. Group wrappers are counted like any other element. */
 export function sceneStats(scene) {
   const s = { total: 0, native: 0, approximated: 0, opaque: 0, byKind: {}, unplaced: scene.unplaced.length };
-  for (const e of scene.elements) { s.total++; s[e.support]++; s.byKind[e.kind] = (s.byKind[e.kind] || 0) + 1; }
+  for (const e of scene.elements) { if (e.deleted) continue; s.total++; s[e.support]++; s.byKind[e.kind] = (s.byKind[e.kind] || 0) + 1; }
   return s;
 }
 /** Every shape-like element that exists in the XML of a part's spTree, counted independently of the walker (for the "nothing is dropped" check). */

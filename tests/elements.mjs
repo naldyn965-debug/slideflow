@@ -166,7 +166,7 @@ section('static guards on the new code');
   ok(importsOf(lib) === '../lib/dom.js,../model/icons.js' && /import\('\.\.\/data\/icon-library\.js'\)/.test(lib), 'js/ui/element-library.js imports only dom.js and icons.js; the icon data is a dynamic import (loaded when the panel first opens)');
   ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|setAttribute\('style'|localStorage|sessionStorage|indexedDB|fetch\(|XMLHttpRequest|navigator\.sendBeacon/.test(lib), 'the panel builds its DOM with DOM calls only: no innerHTML, no style attribute, no storage, no network');
   ok((lib.match(/\bpanel\.style\b/g) || []).length === 1 && /\.style\.setProperty\('--sf-lib-max'/.test(lib), 'its only touch of a style is one CSS custom property (--sf-lib-max, the room under the panel) through the CSS object model, which the CSP allows');
-  ok(importsOf(strip(read('js/model/textbox.js'))) === './icons.js' && importsOf(strip(read('js/model/edit-state.js'))) === './icons.js,./resize-limits.js,./scene.js,./textbox.js', 'textbox.js imports only icons.js; edit-state.js imports scene, resize-limits, textbox and icons');
+  ok(importsOf(strip(read('js/model/textbox.js'))) === './icons.js' && importsOf(strip(read('js/model/edit-state.js'))) === './icons.js,./native-delete.js,./resize-limits.js,./scene.js,./textbox.js', 'textbox.js imports only icons.js; edit-state.js imports scene, resize-limits, textbox, icons and (Native N2) native-delete');
   ok(/import \{ elementLibrary \} from '\.\/element-library\.js'/.test(read('js/ui/rendered.js')), 'rendered.js uses the library');
   const css = read('css/styles.css'); ok(!/style-src|unsafe-inline/.test(read('css/styles.css').split('Phase 3.2.7-C')[1] || ''), 'the library\'s CSS is static rules in styles.css');
   ok(/script-src 'self'/.test(headers['Content-Security-Policy'] || '') && !/unsafe-inline.*script|script.*unsafe-inline/.test(headers['Content-Security-Policy'] || ''), 'the served CSP allows scripts from the app\'s own origin only (the dynamic import is same-origin)', headers['Content-Security-Policy']);
@@ -525,7 +525,7 @@ const at = async (pg, x, y) => { const b = await slideBox(pg); return [b.x + x *
   const preRm = await count(); await ui.click('.sf-add-rm'); await idle();
   ok((await count()) === preRm - 1 && !(await ui.evaluate(() => [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].some((x) => /^Bell/.test(x.dataset.name)))) && !(await state()).rm && (await state()).sel === 0, 'Remove deletes an icon (and only that one); nothing is selected afterwards, Remove is off again', { n: await count(), preRm, st: await state(), names: await ui.evaluate(() => [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].map((x) => x.dataset.name).filter((n) => /^Bell/.test(n))) });
   await ui.mouse.click(...(await at(ui, 100, 100))); await ui.waitForTimeout(300); const fileEl = await sel();
-  ok(fileEl && !(await state()).rm, 'an element of the file cannot be removed (Remove stays off)', fileEl && fileEl.name);
+  ok(fileEl && (await state()).rm, 'an element of the file CAN be removed since Native N2 (Remove is on; covered in full by tests/native-delete.mjs)', fileEl && fileEl.name);
   await ui.mouse.click(...(await at(ui, 900, 520))); await ui.waitForTimeout(300);
 
   // disabled while the slide is being drawn

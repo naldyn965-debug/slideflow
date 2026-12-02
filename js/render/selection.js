@@ -125,7 +125,7 @@ const scaleOf = (W, r) => { const w = W.w / E; const h = W.h / E; return [r && w
 /** Ids that may be selected on this slide (see the header). */
 const selectable = (scene, handle, id) => {
   const e = scene.byId.get(id); const node = handle.nodes.get(id);
-  return !!e && !!node && !node.hidden && e.origin === 'slide' && e.kind !== 'group' && e.kind !== 'alt';
+  return !!e && !!node && !node.hidden && !e.deleted && e.origin === 'slide' && e.kind !== 'group' && e.kind !== 'alt'; // (Native N2: an original element deleted in the preview is not drawn, so it has no node; the flag is the second line of defence)
 };
 
 /** Slide elements painted at a client point, topmost first, one entry per element: [{ id, z }]. */

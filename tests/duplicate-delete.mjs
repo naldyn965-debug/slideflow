@@ -95,7 +95,7 @@ section('static guards: one implementation, no second copy of anything');
   const rd = strip(read('js/ui/rendered.js')); const es = strip(read('js/model/edit-state.js'));
   ok((es.match(/duplicateAdded\(/g) || []).length === 1 && (rd.match(/edits\.duplicateAdded\(/g) || []).length === 1, 'the copy is made in exactly one place (edit-state.duplicateAdded) and the page calls it from exactly one place');
   ok((rd.match(/edits\.removeAdded\(/g) || []).length === 2 && /function removeSelected/.test(rd) && !/removeAdded\([^)]*\)[^;]*removeAdded/.test(rd), 'removal still goes through edit-state.removeAdded (the Remove button and the keys share removeSelected)');
-  ok(/dupBtn[^;]*duplicateSelected\(\)/.test(rd) && /removeBtn[^;]*removeSelected\(\)/.test(rd) && /if \(dup\) \{ if \(!e\.repeat\) duplicateSelected\(\); return; \}/.test(rd) && /removeSelected\(\); else/.test(rd), 'the buttons and the keys call the same two functions (duplicateSelected, removeSelected)');
+  ok(/dupBtn[^;]*duplicateSelected\(\)/.test(rd) && /removeBtn[^;]*removeSelected\(\)/.test(rd) && /if \(dup\) \{ if \(!e\.repeat\) duplicateSelected\(\); return; \}/.test(rd) && /removeSelected\(\);\s*\}/.test(rd), 'the buttons and the keys call the same two functions (duplicateSelected, removeSelected)');
   ok((rd.match(/document\.addEventListener\('keydown', onKey\)/g) || []).length === 1 && (rd.match(/document\.removeEventListener\('keydown', onKey\)/g) || []).length === 1, 'one keydown listener on the document, removed when the panel is disposed');
   ok(/e\.defaultPrevented/.test(rd) && /e\.isComposing/.test(rd) && /sel\.editing != null/.test(rd) && /pressing/.test(rd) && /input, textarea, select, \[contenteditable\], \.sf-lib, \.sf-style-bar/.test(rd) && /e\.repeat/.test(rd) && /KeyD/.test(rd), 'the key handler checks: already handled, composing, text being edited, a pointer down, fields (inputs, textareas, selects, contenteditable; the library panel and the style bar), key repeat, the D key by code');
   ok(!/innerHTML|outerHTML|insertAdjacentHTML|localStorage|sessionStorage|indexedDB|fetch\(/.test(rd.split('function duplicateSelected')[1].split('// A press in the panel')[0]), 'the new page code builds no HTML and uses no storage or network');
@@ -216,7 +216,7 @@ async function openRendered(pg, name, file = SEL) {
   }, fileIds);
   let fileIds = [];
   fileIds = await ui.evaluate(() => [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].map((n) => n.dataset.id));
-  const file0 = await els(); const fileOuter0 = file0.map((e) => e.outer).join('\n');
+  const file0 = await els(); const fileOuter0 = file0.map((e) => e.outer).join('\n'); let goneId = null; const fileOuterGone = () => file0.filter((e) => e.id !== goneId).map((e) => e.outer).join('\n'); // (goneId = the element of the file removed in the preview, Native N2)
   const added = async () => (await els()).filter((e) => e.added);
   const selId = () => ui.evaluate(() => document.querySelector('.rendered-host .sf-sel')?.dataset.for || null);
   const selEl = async () => { const id = await selId(); return id ? (await els()).find((e) => e.id === id) || null : null; };
@@ -326,18 +326,18 @@ async function openRendered(pg, name, file = SEL) {
   await ui.mouse.click(...(await center(ic.id))); await ui.waitForTimeout(300); await press('Delete');
   ok((await added()).length === 1, 'the icon is deleted too');
 
-  // the file's own elements: not duplicated, not removed
+  // the file's own elements: not duplicated; since Native N2 they CAN be removed (in the preview only; the new behaviour is covered in full by tests/native-delete.mjs)
   const fileNow = (await els()).filter((e) => !e.added).length;
   await ui.mouse.click(...(await at(450, 300))); await ui.waitForTimeout(400); const fe = await selEl();
-  ok(fe && !fe.added && (await acts()).dup && (await acts()).rm, 'an element of the file can be selected, and Duplicate and Remove are off for it', fe && fe.name);
-  await ui.keyboard.press('Delete'); await ui.waitForTimeout(300);
-  ok((await els()).filter((e) => !e.added).length === fileNow && (await selId()) === fe.id && /cannot be removed/.test(await status()) && /Selected: /.test(await status()), 'Delete on an element of the file removes nothing: it stays selected and the status line says that only elements added in the preview can be removed', await status());
+  ok(fe && !fe.added && (await acts()).dup && !(await acts()).rm, 'an element of the file can be selected: Duplicate is off for it, Remove is on (Native N2)', fe && fe.name);
   await ui.keyboard.press('Control+d'); await ui.waitForTimeout(300);
-  ok((await added()).length === 1 && (await els()).length === fileNow + 1 && /cannot be duplicated/.test(await status()), 'Ctrl+D on an element of the file duplicates nothing and says why', await status());
-  kk = await keys(); ok(kk.includes('Delete:handled') && kk.includes('Cd:handled'), 'both keys were still taken from the browser (the person meant the element)', kk);
+  ok((await added()).length === 1 && (await els()).length === fileNow + 1 && (await selId()) === fe.id && /cannot be duplicated/.test(await status()), 'Ctrl+D on an element of the file duplicates nothing and says why', await status());
   await ui.evaluate(() => document.querySelector('.sf-add-dup').removeAttribute('disabled')); await ui.click('.sf-add-dup'); await ui.waitForTimeout(300);
   ok((await added()).length === 1 && (await els()).length === fileNow + 1, 'even a Duplicate button forced on does nothing for a file element (the model refuses it)');
-  ok((await els()).filter((e) => !e.added).map((e) => e.outer).join('\n') === fileOuter0, 'the file\'s own elements are drawn exactly as at the start');
+  await ui.keyboard.press('Delete'); await ui.waitForTimeout(400); goneId = fe.id;
+  ok((await els()).filter((e) => !e.added).length === fileNow - 1 && (await selId()) === null && /^Removed “.+” from the preview \(the file is not changed; nothing is saved\)\.$/.test(await status()) && (await added()).length === 1, 'Delete on an element of the file removes it from the preview (nothing selected, the added element untouched, the status line says the file is not changed)', await status());
+  kk = await keys(); ok(kk.includes('Delete:handled') && kk.includes('Cd:handled'), 'both keys were still taken from the browser (the person meant the element)', kk);
+  ok((await els()).filter((e) => !e.added).map((e) => e.outer).join('\n') === fileOuterGone(), 'the file\'s other elements are drawn exactly as at the start');
   await blur();
 
   // typing is never taken
@@ -447,7 +447,7 @@ async function openRendered(pg, name, file = SEL) {
   // effects
   const st1 = await store(); ok(st1.ls === store0.ls && st1.dbs === store0.dbs, 'nothing was written to localStorage or IndexedDB');
   const ext = requests.filter((u) => !u.startsWith(BASE) && !u.startsWith('data:') && !u.startsWith('blob:')); ok(ext.length === 0, 'no request left the app\'s own origin', ext.slice(0, 5));
-  ok((await els()).filter((e) => !e.added).map((e) => e.outer).join('\n') === fileOuter0, 'at the end of the run the file\'s own elements are still drawn exactly as at the start');
+  ok((await els()).filter((e) => !e.added).map((e) => e.outer).join('\n') === fileOuterGone(), 'at the end of the run the file\'s other elements are still drawn exactly as at the start (the one removed stays removed)');
 
   // close: no listener left
   await ui.evaluate(() => {

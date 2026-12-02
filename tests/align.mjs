@@ -996,7 +996,7 @@ section('Native N1 in the real UI (desktop + phone): elements of the file are al
   await show(); let c = await centreOf(pic); await ui.mouse.click(c.x, c.y); await ui.waitForTimeout(300); p = await panel();
   ok((await selId()) === pic && Object.entries(p.off).filter(([k]) => k.startsWith('align-')).every(([, v]) => v === false) && p.off['distribute-horizontal'] && p.off['distribute-vertical'], 'an original element selected: all six align buttons are ON, the distribute buttons stay off (they need three elements made in the preview)', p);
   const act = await ui.evaluate(() => ({ dup: document.querySelector('.sf-add-dup').disabled, rm: document.querySelector('.sf-add-rm').disabled }));
-  ok(act.dup && act.rm, 'Duplicate and Remove stay off for an original element (unchanged behaviour: they are for elements made in the preview)', act);
+  ok(act.dup && !act.rm, 'for an original element Duplicate stays off (it is for elements made in the preview) and, since Native N2, Remove is on', act);
   const rest0 = await others(pic); const b0 = await boxOf(pic);
   await click('align-left'); let b = await boxOf(pic);
   ok(Math.abs(b.l) <= 0.6 && Math.abs(b.t - b0.t) <= 0.6 && (await selId()) === pic && /Aligned “pic” to the left edge of the slide \(preview only: not saved\)/.test(await status()), 'real click on Align Left: the picture\'s left edge is at 0 (measured on the screen), its top did not move, it stays selected, the status line says so', [b, await status()]);
