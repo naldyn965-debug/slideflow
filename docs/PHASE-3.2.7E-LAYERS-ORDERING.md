@@ -23,7 +23,7 @@ In the Rendered tab, the elements made in the preview (text boxes, the five shap
 Reordering only changes the temporary edit-state. The tests compare the SHA-256 of every part of the zip and the drawn DOM and `z` of every file element before and after a long run of reorders.
 
 ## Limits
-- **File elements cannot be reordered, and the elements you add always stay above them.** The Layers panel lists only what was made in the preview; "Send to back" means behind the other elements you made, not behind the slide's own content. Placing an added element between file elements would need a change of the file's own order, which this phase must not do.
+- **(Superseded by Native N3, see `docs/PHASE-N3-NATIVE-LAYERS.md`: file elements can now be reordered, and an added element can be placed behind or between them. The text below describes the phase as it was delivered.)** **File elements cannot be reordered, and the elements you add always stay above them.** The Layers panel lists only what was made in the preview; "Send to back" means behind the other elements you made, not behind the slide's own content. Placing an added element between file elements would need a change of the file's own order, which this phase must not do.
 - Preview only: no save, no export, **no undo** (a reorder cannot be taken back except by reordering again).
 - One element at a time (no multi-selection); a copy is always made on top (not directly above its original); the layers list does not auto-scroll while dragging near its edge (it shows about five rows, then scrolls with the wheel / finger; a drop above or below the list counts as top / bottom).
 - The slide is drawn again after each reorder (a short "Rendering slide…" flash on the slide, as for Duplicate).

@@ -104,7 +104,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       handle?.dispose(); ro?.disconnect();
       const holder = h('div', { class: 'sf-holder' });
       frame.replaceChildren(holder);
-      handle = await renderSlide(scene, holder);
+      handle = await renderSlide(scene, holder, { z: edits.layerZ(scene) }); // Native N3: the stacking order the edit-state keeps for the slide (empty = the file's own order)
       if (my !== token) { handle.dispose(); return; }
       handle.root.setAttribute('role', 'group'); handle.root.setAttribute('aria-label', `Slide ${i + 1}, rendered from the file (read-only)`);
       // The count line and the details of the slide, from the scene as it is NOW: text fitting adds notes (and, since 3.2.5-C, takes them off again), so this runs after the first drawing and after every committed text edit.
@@ -181,11 +181,15 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const id = sel && sel.id; const scene = scenes.get(index); if (!id || !scene) return;
     say(scene, id, sel.offset(id), sel.size(id)); selNote.textContent += `. ${why}.`;
   }
-  /** Phase 3.2.7-E: what the layers panel shows for slide i: the elements made on it from the lowest to the topmost (the edit-state's order IS the drawing order), and the selected one. */
+  /**
+   * Phase 3.2.7-E: what the layers panel shows for slide i: the elements made on it from the lowest to the topmost (the edit-state's order IS the drawing order), and the selected one. Native N3: and what the four buttons may do for the
+   * selected element, whichever it is (the edit-state's layerInfo: forward / backward), and whether the panel shows although the slide has no element of its own (any element that can be selected can be arranged).
+   */
   function syncLayers(i, selected) {
-    const part = parsed.slides[i].part;
+    const part = parsed.slides[i].part; const scene = scenes.get(i);
     const hint = (r) => { if (r.kind !== 'textbox' || !r.paras) return ''; const t = r.paras.map((p) => p.text).join(' ').replace(/\s+/g, ' ').trim(); return t.length > 28 ? `${t.slice(0, 28)}…` : t; };
-    layers.sync({ items: edits.layerOrder(part).map((id) => { const r = edits.getAdded(id); return { id, name: r.name, kind: r.kind, hint: hint(r) }; }), selected: selected ?? null });
+    const info = selected && scene ? edits.layerInfo(scene, selected) : null;
+    layers.sync({ items: edits.layerOrder(part).map((id) => { const r = edits.getAdded(id); return { id, name: r.name, kind: r.kind, hint: hint(r) }; }), selected: selected ?? null, arrange: { show: !!sel && sel.selectableCount > 0, forward: !!(info && info.ok && info.canForward), backward: !!(info && info.ok && info.canBackward) } });
     layersFor = i;
   }
   /** Phase 3.2.7-E: a row of the layers panel was chosen: that element is selected on the slide (the slide's own selection is what the panel follows). */
@@ -194,23 +198,29 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     sel.select(id); // (ends a text edit, moves the outline and the handles; onChange updates the panel, the buttons and the status line)
   }
   /**
-   * Phase 3.2.7-E: change the stacking order of an element the preview added: `to` = 'front' | 'forward' | 'backward' | 'back' (the buttons, Alt+arrows) or an index from the lowest (a drop). Only the edit-state's order changes; the slide is drawn
-   * again from it (the same road as Duplicate), so the drawing, the scene and the panel can never disagree. The element ends up selected. An element of the file is never reordered.
+   * Phase 3.2.7-E: change the stacking order of an element: `to` = 'front' | 'forward' | 'backward' | 'back' (the buttons, Alt+arrows) or an index from the lowest among the elements the preview added (a drop on the list). Only the
+   * edit-state's order changes; the slide is drawn again from it (the same road as Duplicate), so the drawing, the scene and the panel can never disagree. The element ends up selected.
+   * Native N3: the four words work for ANY selected element, one of the file too (reorderElement: among the elements that share its level, see js/model/native-layers.js; the file is never changed); a drop on the list
+   * still means a place among the elements the preview added (reorderAdded) and is only for those.
    */
   function reorderLayer(id, to) {
     const i = index; const scene = scenes.get(i);
-    if (!visible || !handle || !scene || addBtns[0].disabled || !sel || !edits.isAdded(id)) return;
-    const name = edits.getAdded(id).name; const q = name ? `“${name}”` : 'the element';
+    if (!visible || !handle || !scene || addBtns[0].disabled || !sel) return;
+    const word = typeof to === 'string';
+    if (!word && !edits.isAdded(id)) return;
+    const name = scene.byId.get(id)?.name; const q = name ? `“${name}”` : 'the element';
     sel.endEdit('api'); // a text box being edited keeps its draft first
-    const r = edits.reorderAdded(id, to); if (!r.ok) return;
+    const r = word ? edits.reorderElement(scene, id, to) : edits.reorderAdded(id, to);
+    if (!r.ok) { if (sel.id !== id) sel.select(id); return refuse(r.reason === 'unsupported' ? `${q} is inside alternate content, so its order cannot be changed here` : 'This element could not be moved in the stacking order'); }
     picked = { slide: i, id }; autoEdit = null;
     if (!r.changed) { // already there (a step past the front or the back, or a drop where it was): nothing to draw again
       sel.select(id);
-      return refuse(`${q} is already ${to === 'front' || to === 'forward' ? 'in front of the others' : to === 'back' || to === 'backward' ? 'behind the others' : 'in that place'}`);
+      const lvl = r.parentId != null ? ' in its group' : '';
+      return refuse(`${q} is already ${to === 'front' || to === 'forward' ? `in front of the others${lvl}` : to === 'back' || to === 'backward' ? `behind the others${lvl}` : 'in that place'}`);
     }
     const said = { front: `Brought ${q} to the front`, back: `Sent ${q} to the back`, forward: `Brought ${q} forward`, backward: `Sent ${q} backward` }[to] || `Moved ${q} to layer ${r.count - r.to} of ${r.count} from the top`;
     pendingNote = `${said} (preview only: not saved).`;
-    draw(i); // the scene is built again with the new order; the element stays selected
+    draw(i); // the slide is drawn again in the new order; the element stays selected
   }
   /** Phase 3.2.7-F / Native N1: what the align panel shows for slide i: how many elements the preview made on it, how many elements (original or made) it can align, whether one is selected (any selected element can be aligned), and whether snapping is on. */
   function syncAlign(i, selected) {

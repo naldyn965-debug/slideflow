@@ -248,7 +248,7 @@ function renderTable(ctx, e, box) {
 const rendersAsShape = (e) => ['shape', 'image', 'line'].includes(e.kind);
 async function renderElement(ctx, e) {
   const { scene } = ctx; const W = e.world;
-  const box = el('div', 'sf-el'); box.dataset.id = e.id; box.dataset.kind = e.kind; box.dataset.support = e.support; box.dataset.z = String(e.z);
+  const box = el('div', 'sf-el'); box.dataset.id = e.id; box.dataset.kind = e.kind; box.dataset.support = e.support; box.dataset.z = String(ctx.z && ctx.z.has(e.id) ? ctx.z.get(e.id) : e.z); // (Native N3: the z the stacking order of the edit-state gives the element; the scene's own z when the slide's order was not changed)
   if (e.name) box.dataset.name = e.name;
   const x = W.cx / E - W.w / E / 2; const y = W.cy / E - W.h / E / 2;
   const s = box.style;
@@ -303,6 +303,7 @@ function clearFitNote(e) {
 
 /**
  * Render one scene into `host`. Returns { root, nodes, report, setWidth(px), fitText(), setText(id, text, refit, edited), setStyle(id, record), dispose() }. `opts.styles` (an array or a Map of style records) is applied after the first drawing.
+ * `opts.z` (Native N3, optional): a Map element id -> z, the stacking order the edit-state keeps for the slide's elements (see layerZ); the elements are drawn in that order and carry that z in `data-z`.
  * `host` must be in the document (text is measured for "shrink on overflow"). The scene is resolved first when it has not been.
  */
 export async function renderSlide(scene, host, opts = {}) {
@@ -317,7 +318,12 @@ export async function renderSlide(scene, host, opts = {}) {
   await paintBackground(ctx, root, scene.backgroundFill);
   const bgSupport = scene.backgroundFill.type === 'pattern' ? 'approximated' : scene.backgroundFill.type === 'gradient' && scene.backgroundFill.kind === 'path' ? 'approximated' : scene.backgroundFill.type === 'image' && (scene.backgroundFill.external || scene.backgroundFill.missing || scene.backgroundFill.tile) ? 'approximated' : 'native';
   const layers = {};
-  for (const e of scene.all) {
+  // Native N3: `opts.z` (a Map element id -> z, from the edit-state's layerZ) is the stacking order of the slide's elements when one was changed there. The elements are drawn in the order of that z (so the DOM order IS the paint
+  // order, and the hit test reads the same z from the node); without it, or for an element it does not name, the scene's own order and z are used. The scene is only read.
+  ctx.z = opts.z instanceof Map && opts.z.size ? opts.z : null;
+  const zOf = (e) => (ctx.z && ctx.z.has(e.id) ? ctx.z.get(e.id) : e.z);
+  const order = ctx.z ? scene.all.map((e, k) => ({ e, k })).sort((a, b) => zOf(a.e) - zOf(b.e) || a.k - b.k).map((x) => x.e) : scene.all;
+  for (const e of order) {
     if (e.deleted || !e.rendered || !e.world || e.kind === 'alt') continue; // (Native N2: an original element deleted in the preview is not drawn at all)
     const node = await renderElement(ctx, e);
     root.append(node);

@@ -6,7 +6,8 @@
 // keys, other slides, interplay with move / resize / style / text / duplicate / remove; (5) a phone (touch); (6) page health.
 import { chromium } from 'playwright';
 import http from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, existsSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -29,6 +30,21 @@ const ok = (c, msg, extra) => { if (c) { pass++; console.log('  ok   ' + msg); }
 const section = (t) => console.log('\n# ' + t);
 const near = (a, b, e) => Math.abs(a - b) <= e;
 const SEL = path.join(ROOT, 'tests/fixtures/p321-selection.pptx');
+// Native N3 lets an element made in the preview go BEHIND the elements of the file (before, it always stayed above them), so the 3.2.7-E checks of the real UI, which measure the order of the added elements among themselves,
+// run on BARE: a temporary copy of the same fixture whose slides have no shapes of their own (same master, layouts and slide size), exactly as tests/align.mjs did for Native N1. Every assertion about the added elements is unchanged.
+// The checks that stated the old restriction (a file element is selected: the four buttons are off, a click reorders nothing) are inverted in tests/native-layers.mjs, which uses the real fixture.
+const JSZipN = (() => { const mod = { exports: {} }; new Function('module', 'exports', readFileSync(path.join(ROOT, 'vendor/jszip.min.js'), 'utf8'))(mod, mod.exports); return mod.exports; })();
+const BARE = await (async () => {
+  const z = await JSZipN.loadAsync(readFileSync(SEL)); let stripped = 0;
+  for (const n of Object.keys(z.files)) {
+    if (!/^ppt\/slides\/slide\d+\.xml$/.test(n)) continue;
+    const x = await z.file(n).async('string');
+    const y = x.replace(/(<p:spTree>[\s\S]*?<\/p:nvGrpSpPr>\s*(?:<p:grpSpPr\s*\/>|<p:grpSpPr[\s>][\s\S]*?<\/p:grpSpPr>))[\s\S]*?(<\/p:spTree>)/, '$1$2');
+    if (y !== x) stripped++; z.file(n, y);
+  }
+  if (stripped !== 3) throw new Error('test setup: the bare copy of the fixture should have three stripped slides, got ' + stripped);
+  const f = path.join(mkdtempSync(path.join(tmpdir(), 'sf-bare-')), 'p321-bare.pptx'); writeFileSync(f, await z.generateAsync({ type: 'nodebuffer', compression: 'STORE' })); return f;
+})();
 const b64 = (f) => readFileSync(f).toString('base64');
 const read = (f) => readFileSync(path.join(ROOT, f), 'utf8');
 const imp = (f) => import(pathToFileURL(path.join(ROOT, f)).href);
@@ -127,10 +143,10 @@ section('static guards: one implementation, nothing duplicated');
   const rd = strip(read('js/ui/rendered.js')); const es = strip(read('js/model/edit-state.js')); const ly = strip(read('js/ui/layers.js'));
   ok((es.match(/reorderAdded\(/g) || []).length === 1 && (rd.match(/edits\.reorderAdded\(/g) || []).length === 1, 'the order is changed in exactly one place (edit-state.reorderAdded) and the page calls it from exactly one place');
   const mut = es.split('reorderAdded(id, to) {')[1].split('\n    },')[0];
-  ok((es.match(/added\.clear\(\)/g) || []).length === 2 && /added\.clear\(\); for \(const r of rebuilt\) added\.set\(r\.id, r\);/.test(mut) && !/moves\.|resizes\.|texts\.|styles\./.test(mut), 'the only thing reorderAdded rewrites is the list of added records (it touches no move, resize, text or style record)');
+  ok((es.match(/added\.clear\(\)/g) || []).length === 3 && /added\.clear\(\); for \(const r of rebuilt\) added\.set\(r\.id, r\);/.test(mut) && !/moves\.|resizes\.|texts\.|styles\./.test(mut) && (mut.match(/keepStack\(/g) || []).length === 1, 'the only things reorderAdded rewrites are the list of added records and (Native N3, when the slide has one) the slide\'s stack record (it touches no move, resize, text or style record)');
   ok(/onSelect: \(id\) => selectLayer\(id\), onOrder: \(id, op\) => reorderLayer\(id, op\), onMove: \(id, to\) => reorderLayer\(id, to\)/.test(rd) && (rd.match(/function reorderLayer/g) || []).length === 1, 'the four buttons, the Alt+arrows and a drop all reach the same page function (reorderLayer)');
   ok(/sel\.select\(id\)/.test(rd.split('function selectLayer')[1].split('function reorderLayer')[0]) && !/edits\.(?!isAdded)/.test(rd.split('function selectLayer')[1].split('function reorderLayer')[0]), 'choosing a layer only asks the selection controller to select it (the same road as a click on the slide)');
-  ok(/draw\(i\);\s*\/\/ the scene is built again with the new order/.test(read('js/ui/rendered.js')) && !/handle\.root\.(append|insertBefore|prepend)|\.style\.zIndex|\.style\.order/.test(rd) && !/\.append\(|insertBefore|appendChild/.test(rd.split('function reorderLayer')[1].split('function onKey')[0].split('Keyboard (Phase')[0]), 'a reorder redraws the slide from the edit-state; nothing moves nodes in the drawn slide by hand and no z-index is written (one source of truth)');
+  ok(/draw\(i\);\s*\/\/ the slide is drawn again in the new order/.test(read('js/ui/rendered.js')) && !/handle\.root\.(append|insertBefore|prepend)|\.style\.zIndex|\.style\.order/.test(rd) && !/\.append\(|insertBefore|appendChild/.test(rd.split('function reorderLayer')[1].split('function onKey')[0].split('Keyboard (Phase')[0]), 'a reorder redraws the slide from the edit-state; nothing moves nodes in the drawn slide by hand and no z-index is written (one source of truth)');
   ok(!/innerHTML|outerHTML|insertAdjacentHTML|localStorage|sessionStorage|indexedDB|fetch\(|XMLHttpRequest|\.style\.cssText|setAttribute\('style'/.test(ly), 'the panel builds no HTML, writes no inline style, uses no storage or network');
   ok(!/^import .*(scene|render|selection|edit-state|textbox)/m.test(read('js/ui/layers.js')) && /^import \{ h \} from '\.\.\/lib\/dom\.js';/m.test(read('js/ui/layers.js')), 'the panel imports only the DOM helper: it knows nothing of the scene, the renderer, the selection or the edit-state');
   ok(/layers\.setEnabled\(!off\)/.test(rd) && /layers\.dispose\(\)/.test(rd) && /layers\.clear\(\)/.test(rd) && (rd.match(/syncLayers\(/g) || []).length >= 3, 'the page switches the panel off while a slide is being drawn, empties it on another slide or an error, disposes it with the dialog, and syncs it after every selection change and every draw');
@@ -203,6 +219,47 @@ section('the real modules in the page: records order = scene order = z = drawing
   ok(new Set(m.steps.map((s) => s.edit.join())).size > 10, 'the run really visited many different orders', new Set(m.steps.map((s) => s.edit.join())).size);
 }
 
+section('the panel control on its own (js/ui/layers.js): the 3.2.7-E rules, and Native N3\'s `arrange` input');
+{
+  const r = await page.evaluate(async () => {
+    const { layersPanel } = await import('/js/ui/layers.js'); const calls = []; const pn = layersPanel({ onOrder: (id, op) => calls.push([id, op]) }); document.body.append(pn.el);
+    const state = () => ({ hidden: pn.el.hidden, ops: Object.fromEntries([...pn.el.querySelectorAll('.sf-layer-op')].map((b) => [b.dataset.op, !b.disabled])), count: pn.el.querySelector('.sf-layers-count').textContent, rows: pn.el.querySelectorAll('.sf-layer').length });
+    const click = (op) => { const b = pn.el.querySelector(`.sf-layer-op[data-op="${op}"]`); b.removeAttribute('disabled'); b.click(); };
+    const items = [{ id: 'a', name: 'A', kind: 'rect' }, { id: 'b', name: 'B', kind: 'rect' }, { id: 'c', name: 'C', kind: 'rect' }]; const out = {};
+    pn.sync({ items: [], selected: null }); out.empty = state();
+    pn.sync({ items, selected: 'b' }); out.mid = state();
+    pn.sync({ items, selected: 'c' }); out.top = state();
+    pn.sync({ items, selected: 'a' }); out.bottom = state();
+    pn.sync({ items, selected: 'zz-not-in-the-list' }); out.file = state();
+    pn.sync({ items, selected: null }); out.none = state();
+    pn.sync({ items, selected: 'b' }); pn.setEnabled(false); out.busy = state(); pn.setEnabled(true);
+    calls.length = 0; pn.sync({ items, selected: 'zz-not-in-the-list' }); click('front'); out.fileClick = calls.slice();
+    pn.sync({ items, selected: null }); calls.length = 0; click('front'); out.noneClick = calls.slice();
+    pn.sync({ items, selected: 'b' }); calls.length = 0; click('back'); out.midClick = calls.slice();
+    // Native N3: with `arrange` the page decides the buttons and the visibility
+    pn.sync({ items: [], selected: null, arrange: { show: true, forward: false, backward: false } }); out.shownEmpty = state();
+    pn.sync({ items: [], selected: null, arrange: { show: false, forward: false, backward: false } }); out.hiddenEmpty = state();
+    pn.sync({ items: [], selected: 'file-el', arrange: { show: true, forward: true, backward: false } }); out.arrFwd = state();
+    pn.sync({ items, selected: 'b', arrange: { show: true, forward: false, backward: true } }); out.arrBack = state();
+    pn.sync({ items, selected: 'b', arrange: { show: true, forward: true, backward: true } }); out.arrBoth = state(); pn.setEnabled(false); out.arrBusy = state(); pn.setEnabled(true);
+    pn.sync({ items: [], selected: 'file-el', arrange: { show: true, forward: true, backward: true } }); calls.length = 0; click('forward'); out.arrFileClick = calls.slice();
+    pn.sync({ items: [], selected: null, arrange: { show: true, forward: true, backward: true } }); out.arrNoSel = state();
+    pn.dispose(); pn.el.remove(); return out;
+  });
+  const off = { front: false, forward: false, backward: false, back: false };
+  ok(r.empty.hidden && r.empty.rows === 0, 'no added element and no `arrange`: the panel is hidden');
+  ok(r.mid.hidden === false && r.mid.count === '3 layers' && r.mid.rows === 3 && r.mid.ops.front && r.mid.ops.forward && r.mid.ops.backward && r.mid.ops.back, 'a middle row: all four buttons on', r.mid);
+  ok(r.top.ops.front === false && r.top.ops.forward === false && r.top.ops.backward && r.top.ops.back, 'the topmost row: the two up buttons off', r.top.ops);
+  ok(r.bottom.ops.front && r.bottom.ops.forward && r.bottom.ops.backward === false && r.bottom.ops.back === false, 'the lowest row: the two down buttons off', r.bottom.ops);
+  ok(JSON.stringify(r.file.ops) === JSON.stringify(off) && JSON.stringify(r.none.ops) === JSON.stringify(off), 'without `arrange`, a selection that is not in the list, or none: all four off', [r.file.ops, r.none.ops]);
+  ok(JSON.stringify(r.busy.ops) === JSON.stringify(off), 'while the slide is being drawn (setEnabled(false)): all four off');
+  ok(r.fileClick.length === 0 && r.noneClick.length === 0 && JSON.stringify(r.midClick) === JSON.stringify([['b', 'back']]), 'a forced click asks for nothing without a selected row (no `arrange`), and asks for exactly (id, op) with one', [r.fileClick, r.noneClick, r.midClick]);
+  ok(r.shownEmpty.hidden === false && r.shownEmpty.count === 'none added' && r.shownEmpty.rows === 0 && r.hiddenEmpty.hidden, 'with `arrange.show` an empty list is shown, labelled "none added"; without show it is hidden', [r.shownEmpty, r.hiddenEmpty]);
+  ok(r.arrFwd.ops.front && r.arrFwd.ops.forward && !r.arrFwd.ops.backward && !r.arrFwd.ops.back && r.arrBack.ops.backward && r.arrBack.ops.back && !r.arrBack.ops.front && !r.arrBack.ops.forward, 'with `arrange` the buttons follow it (forward = front + forward, backward = backward + back), whatever the list says', [r.arrFwd.ops, r.arrBack.ops]);
+  ok(Object.values(r.arrBoth.ops).every(Boolean) && Object.values(r.arrBusy.ops).every((v) => !v) && Object.values(r.arrNoSel.ops).every((v) => !v), 'with `arrange`: both on = all four on; busy = off; nothing selected = off', [r.arrBoth.ops, r.arrBusy.ops, r.arrNoSel.ops]);
+  ok(JSON.stringify(r.arrFileClick) === JSON.stringify([['file-el', 'forward']]), 'with `arrange`, a button asks for the selected element even though it has no row', r.arrFileClick);
+}
+
 // ======================================================================================================
 section('Layers in the real UI (desktop): panel, buttons, selection both ways, drag and drop, keys');
 async function openRendered(pg, name, file = SEL) {
@@ -212,12 +269,12 @@ async function openRendered(pg, name, file = SEL) {
   await pg.waitForSelector('.modal #tpl-name'); await pg.fill('#tpl-name', name); await pg.click('.modal >> text=Save to library');
   await pg.waitForFunction((n) => [...document.querySelectorAll('.tpl h3')].some((x) => x.textContent === n), name);
   await pg.click(`.tpl:has-text("${name}") >> text=Preview`); await pg.waitForSelector('.film-item');
-  await pg.click('role=tab[name="Rendered"]'); await pg.waitForSelector('.rendered-host .sf-slide .sf-el');
+  await pg.click('role=tab[name="Rendered"]'); await pg.waitForSelector('.rendered-host .sf-slide');
 }
 {
   const ui = await ctx.newPage(); watch(ui, 'desktop: '); await ui.setViewportSize({ width: 1280, height: 1000 });
   const requests = []; ui.on('request', (r) => requests.push(r.url()));
-  await openRendered(ui, 'Layers deck', SEL);
+  await openRendered(ui, 'Layers deck', BARE);
   const idle = async () => { await ui.waitForTimeout(700); await ui.waitForFunction(() => !document.querySelector('.sf-frame .status') && document.querySelector('.rendered-host .sf-slide') && !document.querySelector('.sf-add-tb').disabled); };
   await idle();
   const slideBox = () => ui.evaluate(() => { const r = document.querySelector('.rendered-host .sf-slide').getBoundingClientRect(); return { x: r.left, y: r.top, s: r.width / 960 }; });
@@ -300,14 +357,8 @@ async function openRendered(pg, name, file = SEL) {
   ok((await selId()) === C && p.rows.find((r) => r.id === C).selected && p.rows.filter((r) => r.selected).length === 1 && p.rows[0].id === C, 'clicking an element on the slide marks its row (and only that row)', p.rows.map((r) => [r.id, r.selected]));
   await blur(); p = await panel();
   ok((await selId()) === null && p.rows.every((r) => !r.selected && r.cur === 'false') && Object.values(p.ops).every(Boolean) && p.rows.length === 3, 'clearing the selection unmarks every row, switches all four buttons off, and keeps the rows', p.ops);
-  // a file element
-  const fileHit = await ui.evaluate(({ fileIds }) => { for (const id of fileIds) { const n = [...document.querySelectorAll('.rendered-host .sf-el')].find((x) => x.dataset.id === id); const r = n.getBoundingClientRect(); const hit = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).find((q) => q.matches('.rendered-host .sf-el')); if (hit && hit.dataset.id === id && r.width > 20 && r.height > 20) return { id, x: r.left + r.width / 2, y: r.top + r.height / 2 }; } return null; }, { fileIds });
-  await ui.mouse.click(fileHit.x, fileHit.y); await ui.waitForTimeout(350); p = await panel();
-  ok((await selId()) === fileHit.id && p.rows.every((r) => !r.selected) && Object.values(p.ops).every(Boolean) && p.rows.length === 3, 'a file element selected: no row is marked and all four buttons are off (the file\'s elements are never reordered)', { sel: await selId(), ops: p.ops });
-  ok((await ui.evaluate(() => [...document.querySelectorAll('.sf-layer-op')].every((b) => b.disabled))) && (await order()).join() === [A, B, C].join(), 'a disabled button changes nothing');
-  await ui.evaluate(() => document.querySelector('.sf-layer-op[data-op="front"]').removeAttribute('disabled')); await ui.click('.sf-layer-op[data-op="front"]', { force: true }); await ui.waitForTimeout(300);
-  ok((await order()).join() === [A, B, C].join() && (await fileNow()) === fileSnap, 'even with the disabled attribute forced off, a click with a file element selected reorders nothing and touches no file element');
-  await blur();
+  // (a file element selected, the four buttons and a forced click: inverted for Native N3 and moved to tests/native-layers.mjs; this session runs on BARE, whose slides have no element of the file)
+  ok(fileIds.every((k) => !k.startsWith('ppt/slides/')) && (await ui.evaluate(() => [...document.querySelectorAll('.sf-layer-op')].every((b) => b.disabled))), 'setup: the slide has no element of its own in the file (BARE: only the template\'s shapes are drawn), and with nothing selected the four buttons are off', fileIds);
 
   // ---- drag and drop
   // the panel is under the slide, so it is scrolled into view before every mouse gesture (a mouse move does not scroll the page); `to` = { row, at: 'top' | 'bottom' } (an edge of a row) or { list: 'above' | 'below' } (outside the list)
@@ -490,7 +541,7 @@ section('Layers on a phone (390 x 844, touch)');
 {
   const mctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
   const ui = await mctx.newPage(); watch(ui, 'phone: ');
-  await openRendered(ui, 'Phone layers', SEL);
+  await openRendered(ui, 'Phone layers', BARE);
   const idle = async () => { await ui.waitForTimeout(700); await ui.waitForFunction(() => !document.querySelector('.sf-frame .status') && document.querySelector('.rendered-host .sf-slide') && !document.querySelector('.sf-add-tb').disabled); };
   await idle();
   const fileIds = await ui.evaluate(() => [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].map((n) => n.dataset.id));

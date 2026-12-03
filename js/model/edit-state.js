@@ -58,6 +58,16 @@
 // element made in the preview, and no later move / resize / text / style commit is accepted for it (reason 'deleted'), so no record can point at a deleted element. Elements made in the preview are not deleted here (removeAdded); an element
 // of the file that is deleted keeps its xml id taken (the scene still has it), so a new element never reuses the id a connector or an animation of the file may still name. There is no undo yet.
 //
+// LAYERS & ORDERING OF ORIGINAL ELEMENTS (Native N3). The stacking order of the slide is the order of the CHILDREN of each level of its tree (the slide's own level, and every group): the elements of the file and the elements
+// made in the preview share the slide's own level, so one can be put in front of or behind the other. A level that was reordered has ONE record in a sixth map, `stacks` (one per level, key = part + parent id):
+//   { key, part, slideIndex, parentId (null = the slide's own level), orig (the ids of the file's elements of that level, in the file's order), order (the COMPLETE list of that level's ids, lowest first) }
+// and nothing else changes: the PPTX XML, the parsed documents and the Scene Model keep the file's order (a scene built again has the same ids and the same z; layerZ(scene) says what the DRAWING does with the records), so an order
+// is temporary, lives and dies with the open preview, and is what a later export reads. A level with no record is in the file's order (the elements made in the preview above it, oldest first, as before N3); a record that
+// would equal that order is not kept. An id a record does not know (an element made later) goes on top, an id that is gone (removed) is ignored, and removeAdded() takes an element out of its record, so no record can put a
+// new element anywhere but on top. js/model/native-layers.js decides what a step covers (siblings only, a group is one unit, deleted / hidden / undrawn siblings are not passed, nothing inside alternate content): reorderElement().
+// The elements made in the preview keep their own list too (addedFor / layerOrder = their order relative to each other, which every operation keeps equal to what the stack says), so the Layers panel and the scene need nothing new.
+// Nothing here writes XML, and nothing outside this module writes a record.
+//
 // Why the local move is exact: an element's world matrix is W = M * Lm, with M = parent child space -> slide and Lm = the element's own box transform (translate to its centre, rotate,
 // flip). Moving the box by l in the parent space gives W' = T(L * l) * W where L is the linear part of M (M's translation drops out). So the slide move d is reached by l = L^-1 * d: the
 // group's rotation, flips and (non-uniform) scale are undone exactly, and the element's OWN rotation and flips never enter (they act about its centre, which only translates).
@@ -68,6 +78,7 @@ import { MIN_PT, FLAT_PT, MAX_TIMES, SAME_PT } from './resize-limits.js';
 import { paraRtl, isBlankText, defaultFrame, shapeFrame, ADDED_KINDS, ICON_KIND, KIND_LABEL } from './textbox.js';
 import { validateIcon, iconFrame } from './icons.js';
 import { planDelete, referenceReport } from './native-delete.js';
+import { planMove, arrangeInfo, stackZ, resolveOrder } from './native-layers.js';
 
 const E = 12700;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -223,6 +234,7 @@ export function createEditState() {
   const styles = new Map(); // element id -> style record (Phase 3.2.6-A)
   const added = new Map(); // element id -> record of a new text box (Phase 3.2.7-A) or shape (3.2.7-B): { id, part, xmlId, kind, name, x, y, w, h (EMU), paras: [{ text, rtl }] (text boxes only) }; the element's own content, see js/model/textbox.js
   const deleted = new Map(); // element id -> record of an ORIGINAL element deleted in the preview (Native N2, see the header): { id, part, slideIndex, xmlId, tag, kind, name, parentId, role, cause }
+  const stacks = new Map(); // level key -> record of a reordered level (Native N3, see the header): { key, part, slideIndex, parentId, orig, order }
   let version = 0; // counts every change of the content, so "nothing was written" is checkable
   /** The record of a new element on the slide of `scene` (shared by addElement and addIcon): a free xml id above every id of the slide and of the elements made on it, the frame from `frameOf(n)` (n = how many were made on this slide), and the fields from `extra(xmlId)` ({ name, ... }). */
   const makeAdded = (scene, kind, frameOf, extra) => {
@@ -234,6 +246,21 @@ export function createEditState() {
     added.set(rec.id, rec); version++;
     return { ok: true, id: rec.id, box: copyAdded(rec) };
   };
+
+  // ---- Native N3: the records of reordered levels ----
+  const sk = (part, parentId) => `${part}::${parentId == null ? '' : parentId}`;
+  const sameList = (a, b) => a.length === b.length && a.every((k, i) => k === b[i]);
+  const addedIdsOf = (part) => [...added.values()].filter((r) => r.part === part).map((r) => r.id);
+  const savedOf = (part) => (parentId) => { const r = stacks.get(sk(part, parentId)); return r ? r.order : null; };
+  const goneOf = (part) => new Set([...deleted.values()].filter((r) => r.part === part).map((r) => r.id));
+  /** Keep `order` (the complete list of a level, lowest first) as the record of that level, or drop the record when it equals the order the level has without one. */
+  const keepStack = (part, slideIndex, parentId, orig, order) => {
+    const key = sk(part, parentId); const fileOrder = parentId == null ? orig.concat(addedIdsOf(part)) : orig;
+    if (sameList(order, fileOrder)) stacks.delete(key); else stacks.set(key, { key, part, slideIndex, parentId: parentId == null ? null : parentId, orig: orig.slice(), order: order.slice() });
+  };
+  /** Rebuild `added` so the records of `part` are in the order of `ids` (the same record objects; other slides' records keep their places). */
+  const orderAdded = (part, ids) => { const all = [...added.values()]; let k = 0; const rebuilt = all.map((r) => (r.part === part ? added.get(ids[k++]) : r)); added.clear(); for (const r of rebuilt) added.set(r.id, r); };
+  const copyStack = (r) => ({ ...r, orig: [...r.orig], order: [...r.order] });
 
   return {
     /**
@@ -497,9 +524,44 @@ export function createEditState() {
       const next = mine.slice(); next.splice(from, 1); next.splice(at, 0, rec);
       let k = 0; const rebuilt = all.map((r) => (r.part === rec.part ? next[k++] : r)); // (the other slides' records keep their places; the records themselves are the same objects, so a text edit in progress is not cut off)
       added.clear(); for (const r of rebuilt) added.set(r.id, r);
+      const sr = stacks.get(sk(rec.part, null)); // Native N3: the slide's level has a record (elements of the file were arranged): the element goes right above / below the one that now is next to it among the added ones
+      if (sr) {
+        const order = resolveOrder(sr.order, sr.orig.concat(next.map((r) => r.id))).filter((k) => k !== id); const at2 = order.indexOf(mine[at].id);
+        order.splice(at > from ? at2 + 1 : at2, 0, id); keepStack(rec.part, sr.slideIndex, null, sr.orig, order);
+      }
       version++;
       return done(true, next.map((r) => r.id));
     },
+    /**
+     * Native N3: change the stacking order of ANY drawn element of the slide of `scene`, one that is in the file or one made in the preview, among the elements that share its level (the slide's own level, or its group): `to` = 'front'
+     * (topmost of the level), 'back' (lowest), 'forward' (one step up) or 'backward' (one step down). A step passes the nearest sibling unit that is drawn and visible; deleted, hidden and undrawn siblings are never a step (see
+     * js/model/native-layers.js). Only the record of that level changes (and, when an element made in the preview passes another one, the order of the added records, so addedFor() stays their order relative to each other): the
+     * file, the parsed documents and the scene are not written, and no other element's frame, text, style, move or resize is touched. Returns { ok: true, changed, id, from, to (indexes in the level's complete list), count, order
+     * (that list now), passed (the units gone past), parentId } (`changed` false when there was nothing to pass: the version does not move) or { ok: false, reason } with NOTHING changed: 'no-slide', 'unknown', 'not-slide', 'deleted',
+     * 'hidden', 'not-drawn', 'unplaced', 'unsupported', 'bad-position', 'unsafe-structure', 'stale-scene' (see planMove).
+     */
+    reorderElement(scene, id, to) {
+      const part = scene && scene.part;
+      const plan = planMove(scene, id, to, { gone: goneOf(part), addedIds: new Set(addedIdsOf(part)), saved: savedOf(part) });
+      if (!plan.ok) return plan;
+      const out = (order) => ({ ok: true, changed: plan.changed, id, from: plan.from, to: plan.to, count: plan.count, order: order.slice(), passed: plan.passed.slice(), parentId: plan.parentId });
+      if (!plan.changed) return out(plan.current);
+      const orig = plan.parentId == null ? plan.base.filter((k) => !added.has(k)) : plan.base;
+      if (plan.parentId == null) { // elements made in the preview keep their own list equal to their order relative to each other
+        const now = plan.next.filter((k) => added.has(k)); if (!sameList(now, addedIdsOf(part))) orderAdded(part, now);
+      }
+      keepStack(part, scene.index, plan.parentId, orig, plan.next);
+      version++;
+      return out(plan.next);
+    },
+    /** Native N3: what the arrange buttons may offer for element `id` of `scene`: { ok: true, canForward, canBackward, index, count, parentId } or { ok: false, reason } (as reorderElement refuses). Reads only. */
+    layerInfo(scene, id) { const part = scene && scene.part; return arrangeInfo(scene, id, { gone: goneOf(part), addedIds: new Set(addedIdsOf(part)), saved: savedOf(part) }); },
+    /** Native N3: the stacking order of the slide of `scene` as a z value per element id (a Map), for the renderer and the hit test; EMPTY when no level of this slide was reordered (the scene's own z is then the order). */
+    layerZ(scene) { const part = scene && scene.part; if (!part || ![...stacks.values()].some((r) => r.part === part)) return new Map(); return stackZ(scene, savedOf(part)); },
+    /** Native N3: copies of the records of the reordered levels of one slide part, in the order they were first made. */
+    stacksFor(part) { return [...stacks.values()].filter((r) => r.part === part).map(copyStack); },
+    listStacks() { return [...stacks.values()].map(copyStack); },
+    hasStack(part, parentId = null) { return stacks.has(sk(part, parentId)); },
     /** Replace the text of a box: `texts` = one string per paragraph, exactly as typed (a paragraph's direction follows its first strong letter). Returns { ok, changed, empty } (`empty`: nothing but white space is left). */
     setAddedText(id, texts) {
       const r = added.get(id); if (!r) return { ok: false, reason: 'unknown-box' }; if (r.kind !== 'textbox') return { ok: false, reason: 'not-a-text-box' };
@@ -510,7 +572,12 @@ export function createEditState() {
       return { ok: true, changed, empty: isBlankText(list) };
     },
     /** Delete a box with everything kept for it (its move, resize and style too). */
-    removeAdded(id) { if (!added.delete(id)) return false; moves.delete(id); resizes.delete(id); texts.delete(id); styles.delete(id); version++; return true; },
+    removeAdded(id) {
+      const rec = added.get(id); if (!rec || !added.delete(id)) return false; moves.delete(id); resizes.delete(id); texts.delete(id); styles.delete(id);
+      const sr = stacks.get(sk(rec.part, null)); // Native N3: it leaves the slide's record too, so an element made later with the same id goes on top, not into the place this one had
+      if (sr) keepStack(rec.part, sr.slideIndex, null, sr.orig, sr.order.filter((k) => k !== id));
+      version++; return true;
+    },
     /**
      * Delete an ORIGINAL element of the slide of `scene` (Native N2; see the header and js/model/native-delete.js). Records the element, everything inside it and every group / alternate-content wrapper it leaves empty, and drops
      * the move, resize, text and style records of all of them. Nothing in the file, the parsed documents or the scene is written: the records are all there is. Returns { ok: true, id, ids (every id recorded by this call, the
@@ -545,7 +612,7 @@ export function createEditState() {
     /** Forget every edit of one element, its move, its resize, its text and its style (it is back at its file frame, text and style). */
     discard(id) { const a = moves.delete(id); const b = resizes.delete(id); const c = texts.delete(id); const d = styles.delete(id); if (a || b || c || d) version++; },
     /** Forget every move, every resize, every text edit and every style edit, and every new text box (the deck is closing). */
-    clear() { if (moves.size || resizes.size || texts.size || styles.size || added.size || deleted.size) version++; moves.clear(); resizes.clear(); texts.clear(); styles.clear(); added.clear(); deleted.clear(); },
+    clear() { if (moves.size || resizes.size || texts.size || styles.size || added.size || deleted.size || stacks.size) version++; moves.clear(); resizes.clear(); texts.clear(); styles.clear(); added.clear(); deleted.clear(); stacks.clear(); },
     /** The number of elements that hold a committed move, a committed resize, a committed text edit, a committed style edit or a deletion (Native N2). */
     get size() { return new Set([...moves.keys(), ...resizes.keys(), ...texts.keys(), ...styles.keys(), ...deleted.keys()]).size; },
     get version() { return version; },

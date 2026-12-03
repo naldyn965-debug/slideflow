@@ -1,0 +1,160 @@
+// Native N3: layers & ordering of ORIGINAL PPTX elements (read-only structure logic). Pure functions, no state, nothing is written anywhere:
+//   siblingsOf(scene, parentId)           the elements that share one level of the slide's tree, in the order the file (and the preview) has them
+//   resolveOrder(saved, base)             a saved order applied to the elements that exist now
+//   participates(scene, id, gone)         whether a unit (an element, or a group / wrapper with what is inside it) is drawn and visible
+//   planMove(scene, id, to, ctx)          what Bring to Front / Send to Back / Bring Forward / Send Backward would do to one element, without doing it
+//   arrangeInfo(scene, id, ctx)           which of the four a button may offer for an element (the page switches its buttons with it)
+//   stackZ(scene, savedOf)                the stacking order of the whole slide as a z value per element (what the renderer draws and the hit test compares)
+// The PPTX XML, the parsed documents and the Scene Model are only READ. The edit-state (js/model/edit-state.js) keeps the result as its `stacks` records; the XML is never changed and the scene keeps the
+// z it was built with, so a change of order is temporary (it lives and dies with the open preview), a scene built again from the file gives the same ids and the same z, and a later export decides what to write
+// from the records.
+//
+// WHAT "ORDER" MEANS HERE
+//   - The slide is a tree: the slide's own level (the <p:spTree>), and inside it groups (<p:grpSp>, to any depth) and mc:AlternateContent wrappers. Z order is the order of the CHILDREN of a node: the first child is the
+//     lowest. A group is ONE unit in its parent's list (its children travel with it and keep their own order); an element can only change places with its SIBLINGS, never leave its group and never cross into another one.
+//     That is exactly what PowerPoint does, and it is why a level is the unit of every record: one record per level that was reordered.
+//   - The elements made in the preview are children of the slide's own level (they are never in a group). They share that level with the elements of the file, so an element made in the preview can be put behind
+//     an element of the file and the other way round. (Before N3 they were always above every element of the file.)
+//   - Master and layout shapes are template parts, not slide content: they stay behind the slide, and are never reordered.
+//
+// WHAT A STEP DOES
+//   - 'forward' / 'backward' = one step: the element changes places with the nearest sibling UNIT above / below it that takes part (see below), and lands right next to it. 'front' / 'back' = the very top / bottom of the
+//     level. A step that has nothing to pass (the element already is the top / bottom unit that takes part) changes nothing and says so (`changed: false`).
+//   - A unit TAKES PART when something of it is drawn and visible: a leaf that is drawn (not the other branch of alternate content), placed (has a position), not hidden and not deleted in the preview; a group or
+//     wrapper when any leaf below it takes part. Deleted, hidden, undrawn and unplaced siblings are never passed as a step (they cannot be seen, so a step "over" them would change nothing the person can see); they
+//     keep their place in the list (the list is complete, nothing is dropped), so the order a later export reads is still the full one. 'front' / 'back' go past them too.
+//
+// REFUSED (a reason, and NOTHING changes): 'no-slide', 'unknown' (not in the scene), 'not-slide' (a master / layout shape), 'deleted', 'hidden', 'not-drawn' (the undrawn branch of alternate content, a group that has
+//   nothing drawn in it), 'unplaced' (no position), 'unsupported' (inside mc:AlternateContent: the wrapper itself can be moved, what is inside it cannot be reordered), 'bad-position' (not one of the four words),
+//   'unsafe-structure' (the scene's tree is not consistent: a child list that does not match the elements' parents, a cycle), 'stale-scene' (the scene was built before the elements made in the preview, or their order, changed).
+// (imports nothing: it only reads the scene it is given)
+
+export const MOVES = ['front', 'back', 'forward', 'backward'];
+/** A group or an alternate-content wrapper: an element that only holds others (the same rule as js/model/native-delete.js). */
+const isContainer = (e) => !!e && (e.kind === 'group' || e.kind === 'alt');
+const MAX_DEPTH = 200; // a tree deeper than this is not a slide this module trusts
+
+/**
+ * The ids of the elements that share one level of the slide, from the lowest, as the file has them (the elements made in the preview after them, as the scene has them), or null when the scene's tree is not
+ * consistent there. `parentId` null = the slide's own level; otherwise a group or an alternate-content wrapper of the slide.
+ */
+export function siblingsOf(scene, parentId = null) {
+  if (!scene || !scene.byId || !Array.isArray(scene.elements)) return null;
+  const pid = parentId == null ? null : parentId;
+  const mine = scene.elements.filter((e) => e.origin === 'slide' && (e.parentId == null ? null : e.parentId) === pid);
+  const ids = mine.map((e) => e.id);
+  if (new Set(ids).size !== ids.length) return null;
+  if (pid == null) return ids;
+  const p = scene.byId.get(pid);
+  if (!p || p.origin !== 'slide' || !isContainer(p) || !Array.isArray(p.childIds)) return null;
+  const list = p.childIds;
+  if (new Set(list).size !== list.length || list.length !== ids.length) return null;
+  const have = new Set(ids);
+  for (const k of list) { const c = scene.byId.get(k); if (!c || c.parentId !== pid || !have.has(k)) return null; }
+  return list.slice();
+}
+
+/** `saved` (the ids a record holds, lowest first, or null) applied to `base` (the ids that exist): what is not in `base` any more is dropped, what is new goes on top in `base` order, nothing is repeated. */
+export function resolveOrder(saved, base) {
+  const have = new Set(base); const seen = new Set(); const out = [];
+  for (const id of Array.isArray(saved) ? saved : []) if (have.has(id) && !seen.has(id)) { seen.add(id); out.push(id); }
+  for (const id of base) if (!seen.has(id)) out.push(id);
+  return out;
+}
+
+const visibleLeaf = (e, gone) => !isContainer(e) && e.origin === 'slide' && !!e.rendered && !!e.world && !e.hidden && !e.deleted && !gone.has(e.id);
+
+/** True when something of the unit `id` (the element, or a group / wrapper and everything below it) is drawn and visible. */
+export function participates(scene, id, gone = new Set()) {
+  const first = scene && scene.byId ? scene.byId.get(id) : null; if (!first) return false;
+  const todo = [first]; const seen = new Set();
+  while (todo.length) {
+    const e = todo.pop(); if (seen.has(e.id)) continue; seen.add(e.id);
+    if (isContainer(e)) { for (const k of e.childIds || []) { const c = scene.byId.get(k); if (c) todo.push(c); } } else if (visibleLeaf(e, gone)) return true;
+  }
+  return false;
+}
+
+/**
+ * What `to` ('front' | 'back' | 'forward' | 'backward') would do to element `id`, without doing it. `ctx` = { gone: Set of the ids deleted in the preview, addedIds: the ids of the elements made on this slide in the order the edit-state has them (an array or a Set), in the
+ * preview, saved(parentId): the order a record holds for that level, or null }. Returns { ok: true, id, parentId, from, to (indexes in the level's complete list), count, current (that list now), next (that list after the move),
+ * changed, passed (the units it goes past that take part, nearest first), base } or { ok: false, reason } (see the header).
+ */
+export function planMove(scene, id, to, ctx = {}) {
+  if (!scene || !scene.byId || !scene.part || !Array.isArray(scene.elements)) return { ok: false, reason: 'no-slide' };
+  const gone = ctx.gone || new Set();
+  const e = scene.byId.get(id);
+  if (!e) return { ok: false, reason: 'unknown' };
+  if (e.origin !== 'slide') return { ok: false, reason: 'not-slide' };
+  if (e.deleted || gone.has(id)) return { ok: false, reason: 'deleted' };
+  const seenUp = new Set([id]);
+  for (let pid = e.parentId; pid != null;) { // inside alternate content, at any depth: the other branch is a twin of this one in the file, so the order inside it is not changed here
+    const p = scene.byId.get(pid);
+    if (!p || seenUp.has(pid) || seenUp.size > MAX_DEPTH) return { ok: false, reason: 'unsafe-structure' };
+    seenUp.add(pid);
+    if (p.kind === 'alt') return { ok: false, reason: 'unsupported' };
+    pid = p.parentId;
+  }
+  if (!isContainer(e)) {
+    if (!e.rendered) return { ok: false, reason: 'not-drawn' };
+    if (!e.world) return { ok: false, reason: 'unplaced' };
+    if (e.hidden) return { ok: false, reason: 'hidden' };
+  } else if (!participates(scene, id, gone)) return { ok: false, reason: 'not-drawn' };
+  if (!MOVES.includes(to)) return { ok: false, reason: 'bad-position' };
+  const parentId = e.parentId == null ? null : e.parentId;
+  const base = siblingsOf(scene, parentId);
+  if (!base || !base.includes(id)) return { ok: false, reason: 'unsafe-structure' };
+  if (parentId == null) { // the scene must know exactly the elements the edit-state says were made on this slide
+    const inScene = scene.elements.filter((x) => x.added).map((x) => x.id); const inState = [...(ctx.addedIds || [])]; // the same elements in the same order (the scene lists them in the order the edit-state had when it was built)
+    if (inScene.length !== inState.length || !inScene.every((k, i) => k === inState[i])) return { ok: false, reason: 'stale-scene' };
+  }
+  const current = resolveOrder(typeof ctx.saved === 'function' ? ctx.saved(parentId) : null, base);
+  const from = current.indexOf(id); const n = current.length;
+  const takes = current.map((k) => participates(scene, k, gone));
+  let at = from; const passed = [];
+  if (to === 'forward') { for (let j = from + 1; j < n; j++) if (takes[j]) { at = j; passed.push(current[j]); break; } }
+  else if (to === 'backward') { for (let j = from - 1; j >= 0; j--) if (takes[j]) { at = j; passed.push(current[j]); break; } }
+  else if (to === 'front') { for (let j = from + 1; j < n; j++) if (takes[j]) passed.push(current[j]); if (passed.length) at = n - 1; }
+  else { for (let j = from - 1; j >= 0; j--) if (takes[j]) passed.push(current[j]); if (passed.length) at = 0; }
+  const next = current.slice();
+  if (at !== from) { next.splice(from, 1); next.splice(at, 0, id); }
+  return { ok: true, id, parentId, from, to: at, count: n, current, next, changed: at !== from, passed, base };
+}
+
+/** What the arrange buttons may offer for element `id`: { ok: true, canForward, canBackward, index, count, parentId } (index = its place among the units of its level that take part, 0 = lowest; count = how many) or { ok: false, reason }. */
+export function arrangeInfo(scene, id, ctx = {}) {
+  const f = planMove(scene, id, 'forward', ctx); if (!f.ok) return f;
+  const b = planMove(scene, id, 'backward', ctx);
+  const gone = ctx.gone || new Set(); const live = f.current.filter((k) => participates(scene, k, gone));
+  return { ok: true, canForward: f.changed, canBackward: b.changed, index: live.indexOf(id), count: live.length, parentId: f.parentId };
+}
+
+/**
+ * The stacking order of the whole slide as a z value for every element of the SLIDE (master and layout shapes are not in it): walks the tree level by level, applies `savedOf(parentId)` (the order a record holds for
+ * that level, or null) and gives the elements, in that depth-first order, the z values the scene gave the slide's elements, lowest first. So the SET of z values is the scene's own and an unchanged order gives back each
+ * element's own z. Returns an empty Map when the tree is not consistent (the slide is then drawn as the scene has it).
+ */
+export function stackZ(scene, savedOf = () => null) {
+  const out = new Map();
+  if (!scene || !scene.byId || !Array.isArray(scene.all)) return out;
+  const slide = scene.all.filter((e) => e.origin === 'slide');
+  const flat = []; const seen = new Set();
+  const walk = (parentId, depth) => {
+    if (depth > MAX_DEPTH) return false;
+    const base = siblingsOf(scene, parentId); if (!base) return false;
+    for (const id of resolveOrder(savedOf(parentId), base)) {
+      if (seen.has(id)) return false;
+      seen.add(id); flat.push(id);
+      const e = scene.byId.get(id);
+      if (e && e.childIds && e.childIds.length && !walk(id, depth + 1)) return false;
+    }
+    return true;
+  };
+  if (!walk(null, 0) || flat.length !== slide.length) return out;
+  const ids = new Set(slide.map((e) => e.id));
+  if (!flat.every((k) => ids.has(k))) return out;
+  const slots = slide.map((e) => e.z); if (!slots.every((z) => Number.isFinite(z))) return out;
+  slots.sort((a, b) => a - b);
+  flat.forEach((id, k) => out.set(id, slots[k]));
+  return out;
+}

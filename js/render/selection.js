@@ -161,7 +161,8 @@ function nearOutline(root, handle, scene, x, y, reachPx, offsetOf = () => ZERO, 
     for (const [id, node] of handle.nodes) {
       if (!selectable(scene, handle, id)) continue;
       const e = scene.byId.get(id); const W = e.world;
-      if (!W || (best && e.z < best.z)) continue;
+      const z = Number(node.dataset.z); // (Native N3: the z the element is DRAWN with: the stacking order of the edit-state may differ from the scene's own)
+      if (!W || (best && z < best.z)) continue;
       const off = offsetOf(id); // the element may have been moved in the preview: its world frame is where the scene put it, the pointer is tested against where it is drawn
       const rs = sizeOf(id); // ... and may have been resized in the preview: the drawn frame is the file frame scaled about its centre and shifted
       let [fx, fy] = toFrame(W, px - off.dx - (rs ? rs.tx : 0), py - off.dy - (rs ? rs.ty : 0));
@@ -181,7 +182,7 @@ function nearOutline(root, handle, scene, x, y, reachPx, offsetOf = () => ZERO, 
         q.setAttribute('d', p.getAttribute('d')); q.setAttribute('fill', 'none'); q.setAttribute('stroke', '#000'); q.setAttribute('stroke-linecap', 'round'); q.setAttribute('stroke-linejoin', 'round');
         q.setAttribute('stroke-width', String(sw + 2 * reach));
         probe.replaceChildren(q);
-        if (q.isPointInStroke(new DOMPoint(lx, fy))) { best = { id, z: e.z }; break; }
+        if (q.isPointInStroke(new DOMPoint(lx, fy))) { best = { id, z }; break; }
       }
     }
   } finally { probe?.remove(); }

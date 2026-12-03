@@ -3,6 +3,9 @@
 // order lives (the edit-state's record order, js/model/edit-state.js), how it is drawn (the scene walks the records in that order), selecting an element and drawing the slide again all belong to the existing systems
 // (rendered.js calls them); nothing here knows about the scene, the renderer or the PPTX, and the elements of the file are never in the list.
 //
+// Native N3: the four buttons act on ANY selected element, one of the file or one made in the preview, among the elements that share its level (the page decides what they may do and tells the panel in `arrange`);
+// the list still shows only the elements made in the preview, and a slide that has an element to arrange shows the panel even when it has none of its own.
+//
 // Built with DOM calls only (no innerHTML, no inline style: the CSP forbids both); the rules are in css/styles.css. It stays hidden while the slide has no element of its own.
 //   - Mouse / touch / pen: press the grip (the dotted handle at the start of a row) and drag; a line shows where the row will land; releasing drops it. Escape, a cancelled pointer or a lost capture drops nothing.
 //     The grip is the only part that drags (`touch-action: none` there), so the list still scrolls with a finger and the name still selects with a tap.
@@ -12,26 +15,28 @@ import { h } from '../lib/dom.js';
 
 const OPS = [['front', 'Bring to front', 'layer-front'], ['forward', 'Bring forward', 'layer-forward'], ['backward', 'Send backward', 'layer-backward'], ['back', 'Send to back', 'layer-back']];
 const TITLE = {
-  front: 'Bring the selected element in front of all the others you added',
+  front: 'Bring the selected element in front of all the others on its level (the slide, or its group)',
   forward: 'Bring the selected element one step forward (Alt+Up Arrow on a layer)',
   backward: 'Send the selected element one step backward (Alt+Down Arrow on a layer)',
-  back: 'Send the selected element behind all the others you added',
+  back: 'Send the selected element behind all the others on its level (the slide, or its group)',
 };
 const MOVE_PX = 4; // a press on the grip that travels less than this is not a drag
 
 /**
- * Returns { el, sync({ items, selected }), clear(), setEnabled(on), focusRow(id), isDragging(), dispose() }.
+ * Returns { el, sync({ items, selected, arrange }), clear(), setEnabled(on), focusRow(id), isDragging(), dispose() }.
  * `items` = [{ id, name, kind, hint }] from the LOWEST element to the topmost (the edit-state's order: the panel lists them the other way round); `selected` = the id of the selected element or null.
+ * `arrange` (Native N3, optional) = { show, forward, backward }: whether the panel is shown although the list is empty (the slide has an element to arrange), and whether the selected element, WHEREVER it comes from, can go
+ * forward / backward (Bring to front and Bring forward follow `forward`, Send backward and Send to back follow `backward`). Without it the buttons follow the position of the selected row in the list (as before N3).
  * Callbacks: `onSelect(id)` (a row was chosen), `onOrder(id, op)` (op = 'front' | 'forward' | 'backward' | 'back': the buttons act on the selected element, Alt+arrows on the focused row), `onMove(id, index)` (a drop: `index` is the
  * position the element should end at counted from the LOWEST, 0-based, as edit-state.reorderAdded takes it).
  */
 export function layersPanel({ onSelect = () => {}, onOrder = () => {}, onMove = () => {} } = {}) {
-  let items = []; let selected = null; let enabled = true; let drag = null; let want = null; let disposed = false;
+  let items = []; let selected = null; let enabled = true; let drag = null; let want = null; let disposed = false; let arrange = null;
 
   const btns = new Map(OPS.map(([op, label, act]) => [op, h('button', { type: 'button', class: 'btn sf-layer-op', 'data-act': act, 'data-op': op, title: TITLE[op], disabled: true, onclick: () => ask(op) }, label)]));
   const bar = h('div', { class: 'sf-layers-bar', role: 'group', 'aria-label': 'Arrange the selected element' }, ...btns.values());
   const list = h('ol', { class: 'sf-layer-list', 'aria-label': 'Layers on this slide, top layer first' });
-  const note = h('p', { class: 'muted fine sf-layers-note' }, 'Top of the list is in front. Drag the dotted handle, or use Alt+Up / Alt+Down on a layer, to change the order. Elements from the file stay behind and cannot be reordered. Preview only: nothing is saved.');
+  const note = h('p', { class: 'muted fine sf-layers-note' }, 'Top of the list is in front. The list shows the elements you added; the four buttons also arrange a selected element of the file, among the elements on its level (the slide, or its group). Drag the dotted handle, or use Alt+Up / Alt+Down on a layer, to change the order. Preview only: the file is not changed and nothing is saved.');
   const el = h('section', { class: 'sf-layers', 'data-layers': 'panel', 'aria-label': 'Layers', hidden: true },
     h('div', { class: 'sf-layers-head' }, h('h4', { class: 'sf-layers-title' }, 'Layers'), h('span', { class: 'muted fine sf-layers-count', role: 'status', 'aria-live': 'polite' })),
     bar, list, note);
@@ -41,11 +46,12 @@ export function layersPanel({ onSelect = () => {}, onOrder = () => {}, onMove = 
   const rows = () => [...list.children];
   const picks = () => rows().map((r) => r.querySelector('.sf-layer-pick'));
 
-  function ask(op) { if (!enabled || disposed || selected == null || idx(selected) < 0) return; want = { act: `layer-${op}` }; onOrder(selected, op); }
+  function ask(op) { if (!enabled || disposed || selected == null || (!arrange && idx(selected) < 0)) return; want = { act: `layer-${op}` }; onOrder(selected, op); }
   function paintButtons() {
     const k = idx(selected); const top = items.length - 1;
     for (const [op, b] of btns) {
-      const on = enabled && k >= 0 && (op === 'front' || op === 'forward' ? k < top : k > 0);
+      const up = op === 'front' || op === 'forward';
+      const on = enabled && selected != null && (arrange ? !!(up ? arrange.forward : arrange.backward) : k >= 0 && (up ? k < top : k > 0));
       b.disabled = !on;
     }
   }
@@ -59,7 +65,7 @@ export function layersPanel({ onSelect = () => {}, onOrder = () => {}, onMove = 
       grip.addEventListener('pointerdown', (e) => down(e, it.id));
       return h('li', { class: 'sf-layer', 'data-id': it.id, 'data-kind': it.kind, 'data-pos': String(pos), 'data-selected': String(on) }, grip, pick);
     }));
-    countEl.textContent = items.length === 1 ? '1 layer' : `${items.length} layers`;
+    countEl.textContent = items.length === 0 ? 'none added' : items.length === 1 ? '1 layer' : `${items.length} layers`;
   }
   function restoreFocus() {
     const w = want; want = null; if (!w) return;
@@ -75,7 +81,8 @@ export function layersPanel({ onSelect = () => {}, onOrder = () => {}, onMove = 
     endDrag();
     items = state && Array.isArray(state.items) ? state.items.map((x) => ({ id: x.id, name: x.name || x.id, kind: x.kind || '', hint: x.hint || '' })) : [];
     selected = state && state.selected != null ? state.selected : null;
-    el.hidden = items.length === 0;
+    arrange = state && state.arrange ? { show: !!state.arrange.show, forward: !!state.arrange.forward, backward: !!state.arrange.backward } : null;
+    el.hidden = items.length === 0 && !(arrange && arrange.show);
     paintRows(); paintButtons(); if (enabled) restoreFocus(); // (while a slide is being drawn the request waits for the sync that follows it)
   }
   function clear() { sync(null); want = null; }
