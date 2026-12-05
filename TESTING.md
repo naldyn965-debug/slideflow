@@ -430,6 +430,21 @@ Not covered: PowerPoint itself (nothing is exported); a real phone, Safari or Fi
 
 Results (final tree, Chromium via playwright, run suite by suite): `native-layers` 280, `layers` 145, `duplicate-delete` 174, `elements` 189, `native-delete` 139, `align` 263, `render` 682 (5 more than before N3: the new fixture is picked up by its fixture sweep), `e2e` 108, `selection` 1297: every check passes, 0 failures. Not run: `analysis.mjs` (needs jsdom), `fidelity.py`, `roundtrip.py`.
 
+## Native N3, pictures: original pictures in the Layers system
+Reported: *original PPTX pictures cannot be reliably reordered* (above / below text, shapes and other pictures; drag-and-drop and the four buttons). **Result on the N3 Manual Layers baseline: not reproduced, no production file changed.** Pictures take exactly the same path as every other drawn element (no picture-specific code in `native-layers.js`, `edit-state.js` or `render.js`). The checks below pin the behaviour so a regression (or a build that does differ) is caught by *painted pixels*, not by panel rows.
+
+Automated: `node tests/native-layers-images.mjs` (88 checks, about 50 s; fixture `tests/fixtures/n3-images.pptx` from `python3 tests/make_fixture_n3img.py`). Every element of the fixture is an opaque, unrotated rectangle of one flat colour, so a pixel of a real screenshot names the element on top. Expected colours are typed by hand from the geometry.
+- *Slide 1 (flat)*: a picture above and below text, above and below a shape, above and below another picture, to front / to back; each verified at hand-chosen probe points in the painted pixels.
+- *Real UI*: select by Layers row, all four buttons, drag-and-drop (upper and lower half of a row, between pictures, a cancelled drop); after each step the panel order, the drawn DOM order and the painted pixels agree.
+- *Slide 2 (groups)*: a picture inside a group and a nested group never leaves its group (a drop on another level is refused), a root picture passes a whole group as one unit.
+- *Slides 3-6*: ids that are not unique, a picture with no id, a picture placeholder (frame from the layout), a picture inside alternate content, pictures that do not overlap.
+- *Mixed*: an element made in the preview and original pictures, in both directions, by buttons and by drag, painted.
+- *Edit-state only*: the zip parts (SHA-256), the slide XML and the scene are identical after the moves; one record in the edit-state.
+- *Random*: 198 draws after 180 random moves and drops on all six slides against an independent reference painter; DOM order and sampled pixels.
+- Optional: `SF_DECK=/path/deck.pptx node tests/native-layers-images.mjs` also sweeps every original picture of your deck (four moves each, drawn order == record order) and prints the refusal reasons.
+- Mutation check (done by hand, not part of the suite): drawing pictures from the file's own z (47 checks fail), skipping pictures as a step (the run times out in the UI part), `layerZ` forgetting pictures (54 checks fail).
+- Also run, unchanged and passing on the baseline in this environment: `native-layers` 283, `layers` 147, `align` 263, `native-delete` 139, `manual-layers` 171, `elements` 189, `selection`, `duplicate-delete`, `render`.
+
 ## Manual Layers: every element in the Layers panel, drag and drop
 What it is: `docs/PHASE-MANUAL-LAYERS.md`. The Layers panel lists every element of the slide (the file's and the ones made in the preview, groups with their children) and reorders them by drag and drop among their siblings; the scene and the PPTX stay read-only and the changes live in the edit-state's stack records.
 
