@@ -5,6 +5,8 @@
 //   planMove(scene, id, to, ctx)          what Bring to Front / Send to Back / Bring Forward / Send Backward would do to one element, without doing it
 //   arrangeInfo(scene, id, ctx)           which of the four a button may offer for an element (the page switches its buttons with it)
 //   stackZ(scene, savedOf)                the stacking order of the whole slide as a z value per element (what the renderer draws and the hit test compares)
+//   layerTree(scene, ctx)                 the rows of the Layers panel: every element of the slide that is still there, topmost first, groups with what is inside them (Manual Layers)
+//   planDrop(scene, id, target, side, ctx) what dropping one element above / below one of its SIBLINGS would do, without doing it (Manual Layers)
 // The PPTX XML, the parsed documents and the Scene Model are only READ. The edit-state (js/model/edit-state.js) keeps the result as its `stacks` records; the XML is never changed and the scene keeps the
 // z it was built with, so a change of order is temporary (it lives and dies with the open preview), a scene built again from the file gives the same ids and the same z, and a later export decides what to write
 // from the records.
@@ -27,6 +29,8 @@
 // REFUSED (a reason, and NOTHING changes): 'no-slide', 'unknown' (not in the scene), 'not-slide' (a master / layout shape), 'deleted', 'hidden', 'not-drawn' (the undrawn branch of alternate content, a group that has
 //   nothing drawn in it), 'unplaced' (no position), 'unsupported' (inside mc:AlternateContent: the wrapper itself can be moved, what is inside it cannot be reordered), 'bad-position' (not one of the four words),
 //   'unsafe-structure' (the scene's tree is not consistent: a child list that does not match the elements' parents, a cycle), 'stale-scene' (the scene was built before the elements made in the preview, or their order, changed).
+// A DROP (Manual Layers) is refused with the reasons above for the element itself, and with 'bad-side' (not 'above' / 'below'), 'self' (dropped on itself), 'unknown-target' (not in the scene), 'other-level' (the target is not
+//   a sibling: a drop never leaves a group and never enters another one), 'target-deleted' (deleted in the preview since the panel was drawn).
 // (imports nothing: it only reads the scene it is given)
 
 export const MOVES = ['front', 'back', 'forward', 'backward'];
@@ -157,4 +161,53 @@ export function stackZ(scene, savedOf = () => null) {
   slots.sort((a, b) => a - b);
   flat.forEach((id, k) => out.set(id, slots[k]));
   return out;
+}
+
+/**
+ * Manual Layers: the rows of the Layers panel for the slide of `scene`, TOPMOST first, depth first: every element of the slide that is still there (deleted ones are not listed; master / layout shapes are not slide content), a group
+ * followed by what is inside it, level by level in the order the saved records say (`ctx` = what planMove takes). An alternate-content wrapper is ONE row (what is inside it is not listed: it cannot be reordered, and its two branches
+ * are twins of each other). Returns { ok: true, rows: [{ id, parentId (null = the slide's own level), depth, kind, name, container (a group or a wrapper), added, hidden, movable (a drag may start on it), why (the reason it may not,
+ * the word planMove refuses with, or '') }] } or { ok: false, reason: 'no-slide' | 'unsafe-structure' } when the scene's tree is not consistent (nothing is listed then).
+ */
+export function layerTree(scene, ctx = {}) {
+  if (!scene || !scene.byId || !scene.part || !Array.isArray(scene.elements)) return { ok: false, reason: 'no-slide' };
+  const gone = ctx.gone || new Set(); const rows = []; const seen = new Set();
+  const walk = (parentId, depth) => {
+    if (depth > MAX_DEPTH) return false;
+    const base = siblingsOf(scene, parentId); if (!base) return false;
+    const level = resolveOrder(typeof ctx.saved === 'function' ? ctx.saved(parentId) : null, base);
+    for (let k = level.length - 1; k >= 0; k--) { // (the list holds the lowest first; the panel shows the topmost first)
+      const id = level[k]; const e = scene.byId.get(id);
+      if (!e || seen.has(id)) return false;
+      seen.add(id);
+      if (e.deleted || gone.has(id)) continue; // gone from the preview: it keeps its place in the record, not a row
+      const plan = planMove(scene, id, 'front', ctx);
+      rows.push({ id, parentId: parentId == null ? null : parentId, depth, kind: e.kind, name: e.name || '', container: isContainer(e), added: !!e.added, hidden: !!e.hidden, movable: plan.ok, why: plan.ok ? '' : plan.reason });
+      if (e.kind === 'group' && e.childIds && e.childIds.length && !walk(id, depth + 1)) return false;
+    }
+    return true;
+  };
+  if (!walk(null, 0)) return { ok: false, reason: 'unsafe-structure' };
+  return { ok: true, rows };
+}
+
+/**
+ * Manual Layers: what dropping element `id` right ABOVE (`side` 'above' = in front of, one step higher in the list) or right BELOW (`side` 'below') its sibling `target` would do, without doing it. The target must share the element's
+ * level (a drop never leaves a group, never enters another one, and a group is one unit). Everything planMove refuses for the element is refused here too (the drop is a move of that element), and a stale target is refused
+ * ('unknown-target', 'other-level', 'target-deleted'). Returns what planMove returns ({ ok: true, id, parentId, from, to, count, current, next, changed, passed, base }, plus `target` and `side`) or { ok: false, reason }.
+ */
+export function planDrop(scene, id, target, side, ctx = {}) {
+  const plan = planMove(scene, id, 'front', ctx); // (the element's own checks, the level's list and its order now)
+  if (!plan.ok) return plan;
+  if (side !== 'above' && side !== 'below') return { ok: false, reason: 'bad-side' };
+  if (target === id) return { ok: false, reason: 'self' };
+  const t = scene.byId.get(target);
+  if (!t) return { ok: false, reason: 'unknown-target' };
+  if (!plan.current.includes(target)) return { ok: false, reason: 'other-level' };
+  if (t.deleted || (ctx.gone && ctx.gone.has(target))) return { ok: false, reason: 'target-deleted' };
+  const next = plan.current.filter((k) => k !== id); const at = next.indexOf(target);
+  next.splice(side === 'above' ? at + 1 : at, 0, id); // (the list holds the lowest first: right above the target = right after it)
+  const from = plan.current.indexOf(id); const to = next.indexOf(id);
+  const passed = plan.current.filter((k) => k !== id && (from < to ? plan.current.indexOf(k) > from && next.indexOf(k) < to : plan.current.indexOf(k) < from && next.indexOf(k) > to) && participates(scene, k, ctx.gone || new Set()));
+  return { ok: true, id, parentId: plan.parentId, from, to, count: plan.count, current: plan.current, next, changed: !next.every((k, i) => k === plan.current[i]), passed, base: plan.base, target, side };
 }

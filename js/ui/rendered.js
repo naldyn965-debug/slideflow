@@ -26,6 +26,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   let autoEdit = null; let pendingNote = null; // Phase 3.2.7-A: the id of a text box just made (text edit mode starts when the slide has been drawn with it), and a status line to show once the slide is drawn again
   let snapOn = true; // Phase 3.2.7-F: snapping while an element made in the preview is dragged (the Snap button; kept for as long as this panel lives, handed to every selection controller)
   let layersFor = -1; // Phase 3.2.7-E: the slide the layers panel lists (it is emptied when another slide is drawn)
+  let layerPick = null; // Manual Layers: { slide, id } of a GROUP (or alternate-content wrapper) chosen on the Layers panel: it cannot be selected on the slide, so the panel keeps it as its own pick and the four buttons act on it as one unit
   let sel = null; let picked = null; // Phase 3.2.1: the selection controller of the drawn slide, and { slide, id } of the selected element (kept when the same slide is drawn again, dropped on any other slide)
 
   const film = h('ol', { class: 'film', 'aria-label': 'Slides (rendered)' }, parsed.slides.map((s, i) => h('li', {}, h('button', { type: 'button', class: 'film-item', 'data-i': i, onclick: () => onPick?.(i) },
@@ -89,7 +90,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
 
   async function draw(i) {
     const my = ++token;
-    mark(i, true); addOff(true); if (layersFor !== i) { layers.clear(); align.clear(); layersFor = -1; }
+    mark(i, true); addOff(true); if (layersFor !== i) { layers.clear(); align.clear(); layersFor = -1; layerPick = null; }
     sel?.dispose(); sel = null; bar.bind(null); selNote.textContent = ''; // the old slide's selection ends with the old slide
     if (picked && picked.slide !== i) picked = null;
     const held = frame.querySelector('.sf-slide') ? frame.offsetHeight : 0; // Phase 3.2.7-E: the slide keeps its height while it is drawn again, so the layers panel under it does not jump up and down (and the page does not scroll) on every reorder
@@ -121,7 +122,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       fit(); frame.style.removeProperty('min-height');
       if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => fit()); ro.observe(frame); }
       sel = attachSelection(handle, scene, {
-        onChange: (id) => { const prev = picked && picked.slide === i ? picked.id : null; if (prev && prev !== id) emptyLeft(i, prev); picked = id ? { slide: i, id } : null; setActs(id); syncLayers(i, id); syncAlign(i, id); say(scene, id, id && sel ? sel.offset(id) : null, id && sel ? sel.size(id) : null); bar.sync(); },
+        onChange: (id) => { if (id) layerPick = null; const prev = picked && picked.slide === i ? picked.id : null; if (prev && prev !== id) emptyLeft(i, prev); picked = id ? { slide: i, id } : null; setActs(id); syncLayers(i, id); syncAlign(i, id); say(scene, id, id && sel ? sel.offset(id) : null, id && sel ? sel.size(id) : null); bar.sync(); },
         onMove: (m) => { if (m.phase !== 'start') say(scene, m.id, m, sel ? sel.size(m.id) : null); }, // a completed move is committed to the temporary edit-state, which draws it again on every redraw of this slide
         onResize: (r) => { if (r.phase !== 'start') say(scene, r.id, sel ? sel.offset(r.id) : null, r); }, // a completed resize is committed to the temporary edit-state (3.2.4-B), which draws it again on every redraw of this slide
         onEdit: (m) => { // Phase 3.2.5-A / B: text edit mode (a draft kept in the temporary edit-state on every exit but Escape; nothing is saved)
@@ -182,41 +183,61 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     say(scene, id, sel.offset(id), sel.size(id)); selNote.textContent += `. ${why}.`;
   }
   /**
-   * Phase 3.2.7-E: what the layers panel shows for slide i: the elements made on it from the lowest to the topmost (the edit-state's order IS the drawing order), and the selected one. Native N3: and what the four buttons may do for the
-   * selected element, whichever it is (the edit-state's layerInfo: forward / backward), and whether the panel shows although the slide has no element of its own (any element that can be selected can be arranged).
+   * Phase 3.2.7-E: what the layers panel shows for slide i, and (Native N3) what the four buttons may do for the selected element, whichever it is (the edit-state's layerInfo: forward / backward), and whether the panel shows although
+   * the slide has no element of its own (any element that can be selected can be arranged). Manual Layers: the list is every element of the slide that is still there, topmost first, groups with what is inside them (the edit-state's
+   * layerTree), and the selected row is the selected element, or the group chosen on the panel while nothing is selected on the slide (an element inside alternate content is shown on its wrapper's row).
    */
   function syncLayers(i, selected) {
     const part = parsed.slides[i].part; const scene = scenes.get(i);
     const hint = (r) => { if (r.kind !== 'textbox' || !r.paras) return ''; const t = r.paras.map((p) => p.text).join(' ').replace(/\s+/g, ' ').trim(); return t.length > 28 ? `${t.slice(0, 28)}…` : t; };
-    const info = selected && scene ? edits.layerInfo(scene, selected) : null;
-    layers.sync({ items: edits.layerOrder(part).map((id) => { const r = edits.getAdded(id); return { id, name: r.name, kind: r.kind, hint: hint(r) }; }), selected: selected ?? null, arrange: { show: !!sel && sel.selectableCount > 0, forward: !!(info && info.ok && info.canForward), backward: !!(info && info.ok && info.canBackward) } });
+    const tree = scene ? edits.layerTree(scene) : { ok: false }; const rows = tree.ok ? tree.rows : [];
+    const group = !selected && layerPick && layerPick.slide === i && rows.some((r) => r.id === layerPick.id) ? layerPick.id : null; // (a group chosen on the panel; it is dropped when it is gone)
+    if (!group && layerPick && layerPick.slide === i) layerPick = null;
+    const cur = selected || group || null;
+    const info = cur && scene ? edits.layerInfo(scene, cur) : null;
+    let shown = null; if (cur && !rows.some((r) => r.id === cur)) for (let e = scene && scene.byId.get(cur); e && e.parentId != null;) { e = scene.byId.get(e.parentId); if (e && rows.some((r) => r.id === e.id)) { shown = e.id; break; } } // (not a row of its own: shown on the nearest row above it)
+    const why = (r) => (r.hidden ? ' · hidden' : r.why === 'unplaced' ? ' · no position' : r.why === 'not-drawn' ? ' · not drawn' : '');
+    const item = (r) => { const m = r.added ? edits.getAdded(r.id) : null; return { id: r.id, name: m ? m.name : r.kind === 'alt' ? 'Alternate content' : r.name || KIND[r.kind] || r.kind, kind: m ? m.kind : r.kind, hint: m ? hint(m) : `${KIND[r.kind] || r.kind}${why(r)}`, parentId: r.parentId, depth: r.depth, container: r.container, movable: r.movable, why: r.why }; };
+    layers.sync({ items: rows.slice().reverse().map(item), selected: cur, shown, arrange: { show: !!sel && sel.selectableCount > 0, forward: !!(info && info.ok && info.canForward), backward: !!(info && info.ok && info.canBackward) } });
     layersFor = i;
   }
-  /** Phase 3.2.7-E: a row of the layers panel was chosen: that element is selected on the slide (the slide's own selection is what the panel follows). */
+  /**
+   * Phase 3.2.7-E: a row of the layers panel was chosen: that element is selected on the slide (the slide's own selection is what the panel follows). Manual Layers: any element that can be selected, one of the file too; a group
+   * cannot be selected on the slide, so it becomes the panel's own pick (the slide's selection is cleared, the four buttons act on the group); a row that is stale, deleted or not drawn selects nothing and says so.
+   */
   function selectLayer(id) {
-    if (!sel || !visible || !handle || addBtns[0].disabled || !edits.isAdded(id)) return;
-    sel.select(id); // (ends a text edit, moves the outline and the handles; onChange updates the panel, the buttons and the status line)
+    const scene = scenes.get(index); const e = scene && scene.byId.get(id);
+    if (!sel || !visible || !handle || addBtns[0].disabled || !e || e.origin !== 'slide' || e.deleted) return;
+    if (e.kind === 'group' || e.kind === 'alt') { sel.endEdit('api'); layerPick = { slide: index, id }; picked = null; sel.clear(); syncLayers(index, null); selNote.textContent = `${e.kind === 'alt' ? 'Alternate content' : 'Group'}${e.name && e.kind !== 'alt' ? ` “${e.name}”` : ''} chosen on the Layers panel: it is arranged as one unit (click a layer inside it to select that element).`; return; }
+    if (!sel.select(id)) { selNote.textContent = `${e.name ? `“${e.name}”` : 'This element'} is not drawn, so it cannot be selected.`; syncLayers(index, sel.id); }
+    // (a selection that succeeded: onChange updates the panel, the buttons and the status line)
   }
   /**
-   * Phase 3.2.7-E: change the stacking order of an element: `to` = 'front' | 'forward' | 'backward' | 'back' (the buttons, Alt+arrows) or an index from the lowest among the elements the preview added (a drop on the list). Only the
+   * Phase 3.2.7-E: change the stacking order of an element: `to` = 'front' | 'forward' | 'backward' | 'back' (the buttons, Alt+arrows) or an index from the lowest among the elements the preview added (the old drop on the list). Only the
    * edit-state's order changes; the slide is drawn again from it (the same road as Duplicate), so the drawing, the scene and the panel can never disagree. The element ends up selected.
-   * Native N3: the four words work for ANY selected element, one of the file too (reorderElement: among the elements that share its level, see js/model/native-layers.js; the file is never changed); a drop on the list
-   * still means a place among the elements the preview added (reorderAdded) and is only for those.
+   * Native N3: the four words work for ANY selected element, one of the file too (reorderElement: among the elements that share its level, see js/model/native-layers.js; the file is never changed).
+   * Manual Layers: a drop on the Layers panel is `to` = { target, side }: the element goes right above / below one of its siblings (placeElement), any element, a group too (a group is arranged as one unit and stays chosen on the panel).
    */
   function reorderLayer(id, to) {
     const i = index; const scene = scenes.get(i);
     if (!visible || !handle || !scene || addBtns[0].disabled || !sel) return;
-    const word = typeof to === 'string';
-    if (!word && !edits.isAdded(id)) return;
+    const word = typeof to === 'string'; const drop = !!to && typeof to === 'object';
+    if (!word && !drop && !edits.isAdded(id)) return;
     const name = scene.byId.get(id)?.name; const q = name ? `“${name}”` : 'the element';
+    const unit = ['group', 'alt'].includes(scene.byId.get(id)?.kind); // (not selectable on the slide: the panel keeps it chosen)
+    const note = (text) => { if (sel.id) refuse(text); else selNote.textContent = `${text}.`; };
     sel.endEdit('api'); // a text box being edited keeps its draft first
-    const r = word ? edits.reorderElement(scene, id, to) : edits.reorderAdded(id, to);
-    if (!r.ok) { if (sel.id !== id) sel.select(id); return refuse(r.reason === 'unsupported' ? `${q} is inside alternate content, so its order cannot be changed here` : 'This element could not be moved in the stacking order'); }
-    picked = { slide: i, id }; autoEdit = null;
+    const r = word ? edits.reorderElement(scene, id, to) : drop ? edits.placeElement(scene, id, to.target, to.side) : edits.reorderAdded(id, to);
+    if (!r.ok) {
+      if (!unit && sel.id !== id) sel.select(id);
+      const why = { unsupported: `${q} is inside alternate content, so its order cannot be changed here`, 'other-level': `${q} can only be moved among the layers on its own level (it cannot leave its group or enter another one)`, 'unknown-target': 'The layers changed while you were dragging, so nothing was moved', 'target-deleted': 'The layers changed while you were dragging, so nothing was moved', 'stale-scene': 'The layers changed while you were dragging, so nothing was moved', hidden: `${q} is hidden, so its order cannot be changed here` }[r.reason] || 'This element could not be moved in the stacking order';
+      return note(why);
+    }
+    picked = { slide: i, id }; autoEdit = null; layerPick = unit ? { slide: i, id } : null;
     if (!r.changed) { // already there (a step past the front or the back, or a drop where it was): nothing to draw again
-      sel.select(id);
+      if (!unit) sel.select(id);
       const lvl = r.parentId != null ? ' in its group' : '';
-      return refuse(`${q} is already ${to === 'front' || to === 'forward' ? `in front of the others${lvl}` : to === 'back' || to === 'backward' ? `behind the others${lvl}` : 'in that place'}`);
+      return note(`${q} is already ${to === 'front' || to === 'forward' ? `in front of the others${lvl}` : to === 'back' || to === 'backward' ? `behind the others${lvl}` : 'in that place'}`);
     }
     const said = { front: `Brought ${q} to the front`, back: `Sent ${q} to the back`, forward: `Brought ${q} forward`, backward: `Sent ${q} backward` }[to] || `Moved ${q} to layer ${r.count - r.to} of ${r.count} from the top`;
     pendingNote = `${said} (preview only: not saved).`;

@@ -68,6 +68,9 @@
 // The elements made in the preview keep their own list too (addedFor / layerOrder = their order relative to each other, which every operation keeps equal to what the stack says), so the Layers panel and the scene need nothing new.
 // Nothing here writes XML, and nothing outside this module writes a record.
 //
+// MANUAL LAYERS (after N3). placeElement(scene, id, target, side) puts an element right above / below one of its SIBLINGS (a drop on the Layers panel): the same ONE record per level as reorderElement, nothing else changes,
+// and the refusals are planMove's plus the drop's own (js/model/native-layers.js: planDrop). layerTree(scene) is what the panel lists (every element still there, topmost first, groups with their children). Both only read the scene.
+//
 // Why the local move is exact: an element's world matrix is W = M * Lm, with M = parent child space -> slide and Lm = the element's own box transform (translate to its centre, rotate,
 // flip). Moving the box by l in the parent space gives W' = T(L * l) * W where L is the linear part of M (M's translation drops out). So the slide move d is reached by l = L^-1 * d: the
 // group's rotation, flips and (non-uniform) scale are undone exactly, and the element's OWN rotation and flips never enter (they act about its centre, which only translates).
@@ -78,7 +81,7 @@ import { MIN_PT, FLAT_PT, MAX_TIMES, SAME_PT } from './resize-limits.js';
 import { paraRtl, isBlankText, defaultFrame, shapeFrame, ADDED_KINDS, ICON_KIND, KIND_LABEL } from './textbox.js';
 import { validateIcon, iconFrame } from './icons.js';
 import { planDelete, referenceReport } from './native-delete.js';
-import { planMove, arrangeInfo, stackZ, resolveOrder } from './native-layers.js';
+import { planMove, planDrop, layerTree, arrangeInfo, stackZ, resolveOrder } from './native-layers.js';
 
 const E = 12700;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -554,6 +557,26 @@ export function createEditState() {
       version++;
       return out(plan.next);
     },
+    /**
+     * Manual Layers: put element `id` of the slide of `scene` right ABOVE (`side` 'above') or right BELOW (`side` 'below') its sibling `target` (a drop on the Layers panel). Only the record of that level changes (and, when elements
+     * made in the preview pass each other, the order of the added records, exactly as reorderElement does): the file, the parsed documents and the scene are not written, and nothing else of any element is touched. Returns the
+     * same as reorderElement ({ ok: true, changed, id, from, to, count, order, passed, parentId }, `changed` false when it already was there: the version does not move) plus `target` and `side`, or { ok: false, reason } with
+     * NOTHING changed: planMove's reasons and 'bad-side', 'self', 'unknown-target', 'other-level', 'target-deleted' (see planDrop).
+     */
+    placeElement(scene, id, target, side) {
+      const part = scene && scene.part;
+      const plan = planDrop(scene, id, target, side, { gone: goneOf(part), addedIds: new Set(addedIdsOf(part)), saved: savedOf(part) });
+      if (!plan.ok) return plan;
+      const out = (order) => ({ ok: true, changed: plan.changed, id, from: plan.from, to: plan.to, count: plan.count, order: order.slice(), passed: plan.passed.slice(), parentId: plan.parentId, target, side });
+      if (!plan.changed) return out(plan.current);
+      const orig = plan.parentId == null ? plan.base.filter((k) => !added.has(k)) : plan.base;
+      if (plan.parentId == null) { const now = plan.next.filter((k) => added.has(k)); if (!sameList(now, addedIdsOf(part))) orderAdded(part, now); }
+      keepStack(part, scene.index, plan.parentId, orig, plan.next);
+      version++;
+      return out(plan.next);
+    },
+    /** Manual Layers: the rows the Layers panel lists for the slide of `scene` (see layerTree in js/model/native-layers.js): { ok: true, rows } or { ok: false, reason }. Reads only. */
+    layerTree(scene) { const part = scene && scene.part; return layerTree(scene, { gone: goneOf(part), addedIds: new Set(addedIdsOf(part)), saved: savedOf(part) }); },
     /** Native N3: what the arrange buttons may offer for element `id` of `scene`: { ok: true, canForward, canBackward, index, count, parentId } or { ok: false, reason } (as reorderElement refuses). Reads only. */
     layerInfo(scene, id) { const part = scene && scene.part; return arrangeInfo(scene, id, { gone: goneOf(part), addedIds: new Set(addedIdsOf(part)), saved: savedOf(part) }); },
     /** Native N3: the stacking order of the slide of `scene` as a z value per element id (a Map), for the renderer and the hit test; EMPTY when no level of this slide was reordered (the scene's own z is then the order). */

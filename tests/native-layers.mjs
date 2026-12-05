@@ -60,7 +60,7 @@ section('static guards: one implementation, nothing written, nothing duplicated'
   guard(!/stack|layerZ|reorder|native-layers/.test(sc), 'the Scene Model (scene.js) knows nothing of stacking order: it is not changed by N3');
   guard(/edits\.layerZ\(scene\)/.test(rd) && (rd.match(/layerZ\(/g) || []).length === 1, 'the page asks the edit-state for the order when it draws a slide, in one place');
   guard(!/handle\.root\.(append|insertBefore|prepend)|\.style\.zIndex|\.style\.order/.test(rd), 'the page moves no node by hand and writes no z-index: a reorder draws the slide again from the edit-state');
-  guard(/arrange: \{ show: !!sel && sel\.selectableCount > 0/.test(rd) && /edits\.layerInfo\(scene, selected\)/.test(rd), 'the panel is told what the buttons may do by the edit-state (layerInfo), and is shown when something can be selected');
+  guard(/arrange: \{ show: !!sel && sel\.selectableCount > 0/.test(rd) && /edits\.layerInfo\(scene, cur\)/.test(rd), 'the panel is told what the buttons may do by the edit-state (layerInfo), and is shown when something can be selected');
   guard(!/^import .*(scene|render|selection|edit-state|textbox)/m.test(read('js/ui/layers.js')) && !/innerHTML|outerHTML|insertAdjacentHTML|localStorage|sessionStorage|indexedDB|fetch\(|XMLHttpRequest|\.style\.cssText|setAttribute\('style'/.test(ly), 'the panel still imports only the DOM helper and builds no HTML');
   guard(/Native N3/.test(read('docs/PHASE-N3-NATIVE-LAYERS.md')) && /Native N3/.test(read('TESTING.md')), 'the phase document and TESTING.md have their N3 sections');
 }
@@ -555,6 +555,15 @@ section('the real modules in the page: every operation on the real scenes of the
       }
       h0.dispose(); host.remove();
     }
+    // the panel with nothing to list (Manual Layers: every element that can be selected has a row, so this is only the scene that could not be listed): shown when the page says there is something to arrange, hidden when not
+    {
+      const { layersPanel } = await import('/js/ui/layers.js'); const pn = layersPanel(); document.body.append(pn.el);
+      pn.sync({ items: [], selected: null, arrange: { show: true, forward: false, backward: false } });
+      ck(!pn.el.hidden && pn.el.querySelector('.sf-layers-count').textContent === 'none added' && pn.el.querySelectorAll('.sf-layer').length === 0, 'the panel with an empty list is still shown when the page says there is something to arrange, and says "none added"', pn.el.hidden);
+      pn.sync({ items: [], selected: null, arrange: { show: false } }); ck(pn.el.hidden, 'and hidden when there is nothing to arrange', pn.el.hidden);
+      pn.sync({ items: [{ id: 'a', name: 'a' }], selected: null, arrange: { show: false } }); ck(!pn.el.hidden && pn.el.querySelector('.sf-layers-count').textContent === '1 layer', 'a list with one row is shown and counted ("1 layer")', pn.el.hidden);
+      pn.dispose(); pn.el.remove();
+    }
     return R;
   }, { n3: b64(N3), decor: b64(DECOR) });
   for (const [c, m, x] of res) ok(c, m, x === undefined ? undefined : JSON.parse(x));
@@ -593,7 +602,7 @@ const refMove = (arr, id, w, skip) => {
   const zs = () => ui.evaluate(() => [...document.querySelectorAll('.rendered-host .sf-slide .sf-el')].filter((n) => n.dataset.id.startsWith('ppt/slides/')).map((n) => Number(n.dataset.z)));
   const selId = () => ui.evaluate(() => { const i = document.querySelector('.rendered-host .sf-sel')?.dataset.for; return i ? i.replace(/^ppt\/slides\/slide\d+\.xml/, '') : null; });
   const status = () => ui.evaluate(() => document.querySelector('.sf-sel-status').textContent);
-  const panel = () => ui.evaluate(() => { const p = document.querySelector('.sf-layers'); return { hidden: p.hidden || getComputedStyle(p).display === 'none', rows: [...p.querySelectorAll('.sf-layer')].map((r) => r.dataset.id.replace(/^ppt\/slides\/slide\d+\.xml/, '')), ops: Object.fromEntries([...p.querySelectorAll('.sf-layer-op')].map((b) => [b.dataset.op, !b.disabled])), count: p.querySelector('.sf-layers-count').textContent, titles: [...p.querySelectorAll('.sf-layer-op')].map((b) => b.title) }; });
+  const panel = () => ui.evaluate(() => { const p = document.querySelector('.sf-layers'); return { hidden: p.hidden || getComputedStyle(p).display === 'none', rows: [...p.querySelectorAll('.sf-layer')].map((r) => r.dataset.id.replace(/^ppt\/slides\/slide\d+\.xml/, '')), ops: Object.fromEntries([...p.querySelectorAll('.sf-layer-op')].map((b) => [b.dataset.op, !b.disabled])), count: p.querySelector('.sf-layers-count').textContent, titles: [...p.querySelectorAll('.sf-layer-op')].map((b) => b.title), marked: [...p.querySelectorAll('.sf-layer[data-selected="true"]')].map((r) => r.dataset.id.replace(/^ppt\/slides\/slide\d+\.xml/, '')) }; });
   const op = async (o) => { await ui.click(`.sf-layer-op[data-op="${o}"]`); await idle(); };
   const force = async (o) => { await ui.evaluate((k) => document.querySelector(`.sf-layer-op[data-op="${k}"]`).removeAttribute('disabled'), o); await ui.click(`.sf-layer-op[data-op="${o}"]`, { force: true }); await idle(); };
   const store = () => ui.evaluate(async () => ({ ls: JSON.stringify({ ...localStorage }), dbs: ((await indexedDB.databases?.()) || []).map((d) => d.name).sort().join() }));
@@ -605,9 +614,9 @@ const refMove = (arr, id, w, skip) => {
   const step = async (who, w, msg) => { exp = refMove(exp, who, w, skip); await op(w); const d = await domList(); const want = exp.filter((k) => !gone.has(k)); ok(d.join() === want.join(), msg, { got: d.join(' '), want: want.join(' ') }); };
 
   ok((await dom()) === exp.join(' '), 'start: slide 1 is drawn in the file\'s order', await dom());
-  let p = await panel(); ok(!p.hidden && p.rows.length === 0 && p.count === 'none added' && Object.values(p.ops).every((v) => !v), 'the Layers panel is shown although nothing was added (there are elements to arrange); with nothing selected the four buttons are off', p);
+  let p = await panel(); ok(!p.hidden && p.rows.join(' ') === '#9 #8 #7 #6 #5 #4 #3 #2' && p.count === '8 layers' && p.marked.length === 0 && Object.values(p.ops).every((v) => !v), 'the Layers panel lists the file\'s elements, topmost first (Manual Layers: nothing was added); with nothing selected no row is marked and the four buttons are off', p);
   await clickAt(...GREEN); ok((await selId()) === '#4', 'a click on the slide selects the green rectangle', await selId());
-  p = await panel(); ok(p.ops.front && p.ops.forward && p.ops.backward && p.ops.back && p.rows.length === 0, 'a file element is selected: all four buttons are ON (no row is marked: the list holds only the added elements)', p.ops);
+  p = await panel(); ok(p.ops.front && p.ops.forward && p.ops.backward && p.ops.back && p.marked.join() === '#4' && p.rows.length === 8, 'a file element is selected: all four buttons are ON, and its own row is the marked one', p);
   ok(p.titles.every((t) => !/you added/.test(t)), 'the button titles no longer say "you added"', p.titles);
   await step('#4', 'forward', 'Bring forward: f-green passes f-pic (the hidden f-hidden is not a step)');
   ok((await selId()) === '#4' && /Brought “f-green” forward \(preview only: not saved\)\./.test(await status()), 'it stays selected and the status line says what was done', await status());
@@ -636,7 +645,7 @@ const refMove = (arr, id, w, skip) => {
   // an element made in the preview shares the level with the file's elements
   await ui.click('.sf-add-sh[data-shape="rect"]'); await idle(); const addedId = await selId(); p = await panel();
   exp = [...exp, addedId];
-  ok(p.rows.length === 1 && p.count === '1 layer' && p.rows[0] === addedId && (await dom()) === exp.join(' '), 'an element made in the preview is on top (as before) and has its row', { p, d: await dom() });
+  ok(p.rows.length === 9 && p.count === '9 layers' && p.rows[0] === addedId && p.marked.join() === addedId && (await dom()) === exp.join(' '), 'an element made in the preview is on top (as before) and has its row, at the top of the list with the file\'s elements under it', { p, d: await dom() });
   await step(addedId, 'back', 'Send to back puts it BEHIND the file\'s elements (before N3 it could only go behind other added ones)');
   ok((await selId()) === addedId, 'it stays selected'); p = await panel(); ok(!p.ops.back && !p.ops.backward && p.ops.forward && p.ops.front, 'at the very bottom: the two backward buttons off', p.ops);
   await step(addedId, 'forward', 'Bring forward passes ONE file element'); await step(addedId, 'front', 'Bring to front: above everything again');
@@ -645,7 +654,7 @@ const refMove = (arr, id, w, skip) => {
   ok((await selId()) === addedId && p.ops.forward && p.ops.front && p.ops.backward && p.ops.back, 'choosing the row selects the added element: its buttons follow its place among ALL the elements', p.ops);
   exp = refMove(exp, addedId, 'forward', skip); await ui.keyboard.press('Alt+ArrowUp'); await idle(); ok((await dom()) === exp.join(' '), 'Alt+Up on its row passes the file element above it', { got: await dom(), want: exp.join(' ') });
   await ui.click('.sf-add-rm'); await idle(); exp = exp.filter((k) => k !== addedId); p = await panel();
-  ok((await dom()) === exp.join(' ') && p.rows.length === 0 && p.count === 'none added', 'Remove takes the added element out; the file\'s elements keep the order they were given', { d: await dom(), p });
+  ok((await dom()) === exp.join(' ') && p.rows.length === 8 && !p.rows.includes(addedId) && p.count === '8 layers', 'Remove takes the added element out of the list and the slide; the file\'s elements keep the order they were given', { d: await dom(), p });
 
   // a deleted element is skipped (the top rectangle was dragged 60 left and 40 up above: this point is only on it now)
   const TOP2 = [630, 170]; await clickAt(...TOP2); ok((await selId()) === '#9', 'select the top rectangle where it is now'); await ui.click('.sf-add-rm'); await idle(); skip.add('#9'); gone.add('#9');

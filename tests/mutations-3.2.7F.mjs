@@ -135,7 +135,7 @@ const MUTATIONS = [
   M('r-nomsg', R, "r.reason === 'no-room' ?", "r.reason === 'no-room-x' ?", 'the no-room refusal is reported with the generic message'),
   M('r-total', R, 'total: sel ? sel.selectableCount : 0,', 'total: 0,', 'Native N1: the page does not tell the panel about the original elements (the panel stays hidden on a slide with only those)'),
   M('r-setenabled', R, 'layers.setEnabled(!off); align.setEnabled(!off);', 'layers.setEnabled(!off);', 'the panel stays on while a slide is being drawn'),
-  M('r-clear', R, 'layers.clear(); align.clear(); layersFor = -1; }', 'layers.clear(); layersFor = -1; }', 'the panel keeps the old slide\'s state while another is drawn'),
+  M('r-clear', R, 'layers.clear(); align.clear(); layersFor = -1; layerPick = null; }', 'layers.clear(); layersFor = -1; layerPick = null; }', 'the panel keeps the old slide\'s state while another is drawn'),
   M('r-snap-toggle', R, 'snapOn = !!on; sel?.setSnap(snapOn);', 'snapOn = !!on;', 'the Snap button does not reach the running controller'),
   // --- the panel
   M('p-align-off', P, 'for (const b of aBtns) b.disabled = !(enabled && canAlign);', 'for (const b of aBtns) b.disabled = !enabled;', 'the align buttons are on with no (or a file) element selected'),

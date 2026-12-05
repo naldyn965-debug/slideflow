@@ -388,6 +388,9 @@ async function openRendered(pg, name, file = SEL) {
   await reveal(); const g0 = await gripBox(A); const before = await order(); const st0 = await status();
   await ui.mouse.move(g0.x, g0.y); await ui.mouse.down(); await ui.mouse.move(g0.x, g0.y + 6, { steps: 3 }); await ui.mouse.move(g0.x, g0.y, { steps: 3 }); await ui.mouse.up(); await ui.waitForTimeout(500);
   ok((await order()).join() === before.join() && (await ui.evaluate(() => document.querySelector('.rendered-host .sf-slide').dataset.mark)) === 'same-slide' && (await status()) === st0, 'dropping a row where it was changes nothing, does not redraw the slide and leaves the status line alone', [await status(), st0]);
+  // Manual Layers: and on the lower or the upper part of its own row (the row stands for the gap above it and the gap below it, both are where it is)
+  for (const dy of [8, -8]) { await reveal(); const g1 = await gripBox(A); await ui.mouse.move(g1.x, g1.y); await ui.mouse.down(); await ui.mouse.move(g1.x, g1.y - Math.sign(dy) * 6, { steps: 3 }); await ui.mouse.move(g1.x, g1.y + dy, { steps: 3 }); await ui.mouse.up(); await ui.waitForTimeout(500);
+    ok((await order()).join() === before.join() && (await ui.evaluate(() => document.querySelector('.rendered-host .sf-slide').dataset.mark)) === 'same-slide' && (await status()) === st0, `dropping a row on the ${dy > 0 ? 'lower' : 'upper'} part of its own row changes nothing, does not redraw the slide and says nothing`, [await status(), st0]); }
   // a tiny wobble is not a drag
   await ui.mouse.move(g0.x, g0.y); await ui.mouse.down(); await ui.mouse.move(g0.x, g0.y + 2); await ui.mouse.up(); await ui.waitForTimeout(400);
   ok((await order()).join() === before.join() && (await ui.evaluate(() => document.querySelector('.rendered-host .sf-slide').dataset.mark)) === 'same-slide', 'a press on the grip that moves less than a few pixels is not a drag');

@@ -302,6 +302,18 @@ progress { width: 100%; height: 6px; accent-color: var(--ink); }
 .sf-layer[data-drop="before"]::before { top: -3px; }
 .sf-layer[data-drop="after"]::after { bottom: -3px; }
 .sf-layers-note { margin: 0; }
+/* Manual Layers: a group's children are indented one step per level (the same indent from level 5 on); dimmed rows are layers that are not drawn (hidden, no position) and cannot be dragged; while a row is dragged the rows that are no place for it are dimmed */
+.sf-layer[data-depth="1"] { margin-inline-start: 16px; }
+.sf-layer[data-depth="2"] { margin-inline-start: 32px; }
+.sf-layer[data-depth="3"] { margin-inline-start: 48px; }
+.sf-layer[data-depth="4"] { margin-inline-start: 64px; }
+.sf-layer[data-depth="5"] { margin-inline-start: 80px; }
+.sf-layer[data-container="true"] .sf-layer-name { font-weight: 600; }
+.sf-layer[data-movable="false"] .sf-layer-pick { color: var(--ink-3); }
+.sf-layer-grip[data-off="true"] { cursor: default; opacity: 0.35; touch-action: auto; }
+.sf-layer-grip[data-off="true"]:hover { background: transparent; color: var(--ink-3); }
+.sf-layer[data-no-drop="true"] { opacity: 0.4; }
+.sf-layer-list[data-dragging="true"][data-drop-ok="false"], .sf-layer-list[data-dragging="true"][data-drop-ok="false"] .sf-layer-grip { cursor: not-allowed; }
 @media (pointer: coarse) { .sf-layer-grip { width: 40px; } .sf-layer-pick { min-height: 44px; } .sf-layers-bar .btn { min-height: 40px; } }
 
 /* Phase 3.2.7-F: the align panel (js/ui/align.js) under the slide's status line: align the selected element made in the preview to the slide, distribute the elements made on the slide, and the Snap switch. Hidden while the slide has no element of its own. Static rules only: the CSP forbids inline styles. */

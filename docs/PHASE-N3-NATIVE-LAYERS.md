@@ -46,9 +46,9 @@ No other test file was changed.
 - **Hidden elements cannot be selected, so they cannot be targeted**; the model refuses them (`hidden`). They keep their place in the list and are never a step.
 - **A group's own `hidden` flag** only hides the (empty) group box in the renderer, not its children (existing limitation, unchanged); a group takes part in ordering when any child is drawn and visible.
 - **Master and layout shapes** are never reordered and always stay behind the slide.
-- **Groups are not selectable** (unchanged), so the UI never moves a whole group by itself; the model supports it (`reorderElement` on a group moves it with its children) and the tests cover it.
+- **Groups are not selectable** (unchanged); since Manual Layers (`docs/PHASE-MANUAL-LAYERS.md`) the panel can choose a group row and drag it as a unit, and the model supports it (`reorderElement` on a group moves it with its children) and the tests cover it.
 - **Records keep deleted ids** by design; a later export has to read `stacksFor` together with `deletedFor`.
 - **Not tried** on a real phone, in Safari / Firefox, or with PowerPoint (nothing is exported).
 
 ## Tests
-`node tests/native-layers.mjs` (280 checks, fixture `tests/fixtures/n3-layers.pptx` from `python3 tests/make_fixture_n3.py`) and `node tests/mutations-N3.mjs` (101 mutations; nine documented as equivalent, the rest killed with the static guards off). Details, results of the existing suites and what is not covered: `TESTING.md`, section "Native N3".
+`node tests/native-layers.mjs` (283 checks since Manual Layers, fixture `tests/fixtures/n3-layers.pptx` from `python3 tests/make_fixture_n3.py`) and `node tests/mutations-N3.mjs` (101 mutations; nine documented as equivalent, the rest killed with the static guards off). Details, results of the existing suites and what is not covered: `TESTING.md`, section "Native N3".
