@@ -170,6 +170,13 @@ export function layersPanel({ onSelect = () => {}, onOrder = () => {}, onMove = 
     delete list.dataset.dragging; delete list.dataset.dropOk; rows().forEach((row) => { delete row.dataset.dragging; delete row.dataset.drop; delete row.dataset.noDrop; });
   }
 
+  // ---- touch: the browser must not take the gesture over ----
+  // `touch-action: none` on the grip is not enough where the engine does not apply it to a grip inside a scrolling list (iOS Safari: the list and the dialog are scrollers): the browser claims the finger for scrolling, sends
+  // pointercancel after the first move and the drag dies. As selection.js does for its handles, a NON-PASSIVE touchstart on a movable grip and a non-passive touchmove while a drag is active cancel that scroll / bounce. Registered once,
+  // here, before any touch (a listener added after the touch began is not honoured on iOS). Everything else in the list (the name, a grip that is off) still scrolls with a finger.
+  list.addEventListener('touchstart', (e) => { const g = e.target instanceof Element ? e.target.closest('.sf-layer-grip') : null; if (g && enabled && !disposed && g.dataset.off !== 'true' && e.cancelable) e.preventDefault(); }, { passive: false });
+  list.addEventListener('touchmove', (e) => { if (drag && e.cancelable) e.preventDefault(); }, { passive: false });
+
   // ---- keys ----
   el.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation(); // the dialog's arrow keys and the page's Delete / Ctrl+D are not for this panel
