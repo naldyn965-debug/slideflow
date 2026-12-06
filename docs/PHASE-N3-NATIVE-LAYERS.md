@@ -46,9 +46,20 @@ No other test file was changed.
 - **Hidden elements cannot be selected, so they cannot be targeted**; the model refuses them (`hidden`). They keep their place in the list and are never a step.
 - **A group's own `hidden` flag** only hides the (empty) group box in the renderer, not its children (existing limitation, unchanged); a group takes part in ordering when any child is drawn and visible.
 - **Master and layout shapes** are never reordered and always stay behind the slide.
-- **Groups are not selectable** (unchanged); since Manual Layers (`docs/PHASE-MANUAL-LAYERS.md`) the panel can choose a group row and drag it as a unit, and the model supports it (`reorderElement` on a group moves it with its children) and the tests cover it.
+- **Groups are not selectable** (unchanged; a picture that is alone in its group is arranged through the group, see "Wrapped pictures"); since Manual Layers (`docs/PHASE-MANUAL-LAYERS.md`) the panel can choose a group row and drag it as a unit, and the model supports it (`reorderElement` on a group moves it with its children) and the tests cover it.
 - **Records keep deleted ids** by design; a later export has to read `stacksFor` together with `deletedFor`.
 - **Not tried** on a real phone, in Safari / Firefox, or with PowerPoint (nothing is exported).
+
+## Wrapped pictures: a picture that is alone in a group (reported on a real deck)
+**Reported:** some original pictures could not be moved with the four buttons while others could. **Cause (reproduced on the deck, 42 pictures):** design-tool exports write a picture as a `<p:sp>` with a picture fill (or a `<p:pic>`) inside a `<p:grpSp>` that holds ONLY that picture. A child never leaves its group, so with no sibling the model answered "ok, nothing to pass" for all four moves; a group cannot be selected on the slide, so the picture's own buttons were the only way and they were off. The 17 pictures at the slide's own level worked; the 25 wrapped ones never did.
+
+**Fix (smallest):** when the selected element is the ONLY child of a group, the four buttons move that group, and the picture moves with it (`arrangeUnit` in `js/model/native-layers.js`, exposed by the edit-state; the page passes the unit to the one `reorderElement` call it already had). A wrapper inside a wrapper climbs to the outermost group that holds only the picture; it stops at the first group that has other children, at the slide's level, and at alternate content. An element that is refused on its own (hidden, deleted, inside alternate content) keeps its own reason. The status line says "together with its group".
+
+**Not changed:** the model rule (`reorderElement` / `layerInfo` of a picture alone in a group still say "nothing to pass"), groups with several children (their children stay inside them), the drag-and-drop of the panel (a picture row still drops only among its siblings; drag the group's own row to move a group by drag), everything inside alternate content.
+
+**Diagnostics:** `moveReport(scene, id, to)` (also on the edit-state) answers one button move with the exact reason: a refusal word and a sentence (`hidden`, `deleted`, `unsupported`, `not-slide`, `bad-position`, ...), or `changed: false` with `noop` = `top` | `bottom` | `no-peer`, plus the unit that would move. `node tests/audit-pictures.mjs deck.pptx` prints it for every original picture of a deck (ancestry, the unit that moves, the result of the four moves).
+
+Tests: `node tests/native-layers-wrapped.mjs` (fixture `tests/fixtures/n3-wrapped.pptx` from `python3 tests/make_fixture_n3wrap.py`: wrappers, nested wrappers, a wrapped `<p:pic>`, a group with other children, alternate content, a hidden wrapped picture; the real UI with pixels) and `node tests/mutations-N3-wrapped.mjs`.
 
 ## Tests
 `node tests/native-layers.mjs` (283 checks since Manual Layers, fixture `tests/fixtures/n3-layers.pptx` from `python3 tests/make_fixture_n3.py`) and `node tests/mutations-N3.mjs` (101 mutations; nine documented as equivalent, the rest killed with the static guards off). Details, results of the existing suites and what is not covered: `TESTING.md`, section "Native N3".

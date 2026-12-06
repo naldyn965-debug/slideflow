@@ -7,6 +7,8 @@
 //   stackZ(scene, savedOf)                the stacking order of the whole slide as a z value per element (what the renderer draws and the hit test compares)
 //   layerTree(scene, ctx)                 the rows of the Layers panel: every element of the slide that is still there, topmost first, groups with what is inside them (Manual Layers)
 //   planDrop(scene, id, target, side, ctx) what dropping one element above / below one of its SIBLINGS would do, without doing it (Manual Layers)
+//   arrangeUnit(scene, id)                the element the four arrange buttons really move for a selected element: its wrapper group when it is the ONLY child of that group (wrapped pictures)
+//   moveReport(scene, id, to, ctx)        diagnostics: why a button move is refused, or why it changes nothing, as a reason word and a sentence (the unit that would move included)
 // The PPTX XML, the parsed documents and the Scene Model are only READ. The edit-state (js/model/edit-state.js) keeps the result as its `stacks` records; the XML is never changed and the scene keeps the
 // z it was built with, so a change of order is temporary (it lives and dies with the open preview), a scene built again from the file gives the same ids and the same z, and a later export decides what to write
 // from the records.
@@ -131,6 +133,49 @@ export function arrangeInfo(scene, id, ctx = {}) {
   const b = planMove(scene, id, 'backward', ctx);
   const gone = ctx.gone || new Set(); const live = f.current.filter((k) => participates(scene, k, gone));
   return { ok: true, canForward: f.changed, canBackward: b.changed, index: live.indexOf(id), count: live.length, parentId: f.parentId };
+}
+
+/**
+ * Wrapped pictures: the element the four arrange buttons really move when `id` is selected. A group cannot be selected on the slide, and a group that holds ONLY this element leaves the element no sibling to
+ * pass, so the buttons on the element itself could never change anything. Design-tool exports wrap every picture (a <p:sp> with a picture fill, or a <p:pic>) in a group of its own, so for those pictures the group is the unit
+ * that stands for them. The element does not leave its group (that rule is untouched): the group moves with it. Climbs while the parent is a slide group whose only child is the unit (a wrapper in a wrapper) and stops
+ * at the first level that has other children, at the slide's own level, or at alternate content (nothing inside it is reordered). Returns `id` itself when no group stands for the element (or it is not in the scene).
+ */
+export function arrangeUnit(scene, id) {
+  const first = scene && scene.byId ? scene.byId.get(id) : null; if (!first || first.origin !== 'slide') return id;
+  let cur = first;
+  for (let n = 0; n < MAX_DEPTH && cur.parentId != null; n++) {
+    const p = scene.byId.get(cur.parentId);
+    if (!p || p.origin !== 'slide' || p.kind !== 'group' || !Array.isArray(p.childIds) || p.childIds.length !== 1 || p.childIds[0] !== cur.id) break;
+    cur = p;
+  }
+  return cur.id;
+}
+
+const REASON_TEXT = {
+  'no-slide': 'there is no slide to arrange', unknown: 'the element is not in the scene', 'not-slide': 'it belongs to the layout or master, which always stay behind the slide', deleted: 'it is deleted in the preview',
+  hidden: 'it is hidden', 'not-drawn': 'it is not drawn (the other branch of alternate content, or a group with nothing drawn in it)', unplaced: 'it has no position in the file', unsupported: 'it is inside alternate content, so its order cannot be changed here',
+  'bad-position': 'the move is not one of front, back, forward, backward', 'unsafe-structure': 'the slide\'s tree is not consistent', 'stale-scene': 'the scene is older than the elements made in the preview',
+};
+const NOOP_TEXT = { top: 'it is already the top unit that takes part on its level', bottom: 'it is already the lowest unit that takes part on its level', 'no-peer': 'no other unit on its level takes part, so there is nothing to pass' };
+
+/**
+ * Diagnostics (wrapped pictures): what a button move of element `id` does and, when it does not move anything, the exact reason. `ctx` is what planMove takes. Returns
+ *   { ok: false, id, unit, reason, text }   the move is refused (`reason` = planMove's word, for the element itself first, then for the unit that stands for it; `text` says it in a sentence), or
+ *   { ok: true, id, unit, viaGroup, changed, noop, text, parentId }   `unit` = the element that moves (its wrapper group when `viaGroup`); `noop` is null when `changed`, else 'top' | 'bottom' | 'no-peer'.
+ * Reads the scene only; it is what the audit of a deck (tests/audit-pictures.mjs) prints for every picture.
+ */
+export function moveReport(scene, id, to, ctx = {}) {
+  const unit = arrangeUnit(scene, id);
+  const refuse = (reason) => ({ ok: false, id, unit, reason, text: REASON_TEXT[reason] || reason });
+  const own = planMove(scene, id, to, ctx); if (!own.ok) return refuse(own.reason);
+  const plan = unit === id ? own : planMove(scene, unit, to, ctx); if (!plan.ok) return refuse(plan.reason);
+  const rep = { ok: true, id, unit, viaGroup: unit !== id, changed: plan.changed, noop: null, text: '', parentId: plan.parentId };
+  if (plan.changed) return rep;
+  const gone = ctx.gone || new Set();
+  const peers = plan.current.filter((k) => k !== unit && participates(scene, k, gone));
+  rep.noop = !peers.length ? 'no-peer' : (to === 'front' || to === 'forward') ? 'top' : 'bottom'; rep.text = NOOP_TEXT[rep.noop];
+  return rep;
 }
 
 /**

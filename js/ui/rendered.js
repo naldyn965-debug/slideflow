@@ -195,10 +195,11 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     if (!group && layerPick && layerPick.slide === i) layerPick = null;
     const cur = selected || group || null;
     const info = cur && scene ? edits.layerInfo(scene, cur) : null;
+    const unit = cur && scene ? edits.arrangeUnit(scene, cur) : cur; const uinfo = unit && unit !== cur && info && info.ok ? edits.layerInfo(scene, unit) : info; // (an element that is the only child of a group is arranged through the group: the buttons follow the group)
     let shown = null; if (cur && !rows.some((r) => r.id === cur)) for (let e = scene && scene.byId.get(cur); e && e.parentId != null;) { e = scene.byId.get(e.parentId); if (e && rows.some((r) => r.id === e.id)) { shown = e.id; break; } } // (not a row of its own: shown on the nearest row above it)
     const why = (r) => (r.hidden ? ' · hidden' : r.why === 'unplaced' ? ' · no position' : r.why === 'not-drawn' ? ' · not drawn' : '');
     const item = (r) => { const m = r.added ? edits.getAdded(r.id) : null; return { id: r.id, name: m ? m.name : r.kind === 'alt' ? 'Alternate content' : r.name || KIND[r.kind] || r.kind, kind: m ? m.kind : r.kind, hint: m ? hint(m) : `${KIND[r.kind] || r.kind}${why(r)}`, parentId: r.parentId, depth: r.depth, container: r.container, movable: r.movable, why: r.why }; };
-    layers.sync({ items: rows.slice().reverse().map(item), selected: cur, shown, arrange: { show: !!sel && sel.selectableCount > 0, forward: !!(info && info.ok && info.canForward), backward: !!(info && info.ok && info.canBackward) } });
+    layers.sync({ items: rows.slice().reverse().map(item), selected: cur, shown, arrange: { show: !!sel && sel.selectableCount > 0, forward: !!(uinfo && uinfo.ok && uinfo.canForward), backward: !!(uinfo && uinfo.ok && uinfo.canBackward) } });
     layersFor = i;
   }
   /**
@@ -226,8 +227,9 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const name = scene.byId.get(id)?.name; const q = name ? `“${name}”` : 'the element';
     const unit = ['group', 'alt'].includes(scene.byId.get(id)?.kind); // (not selectable on the slide: the panel keeps it chosen)
     const note = (text) => { if (sel.id) refuse(text); else selNote.textContent = `${text}.`; };
+    const target = word ? edits.arrangeUnit(scene, id) : id; // (an element that is the only child of a group is arranged through the group, which moves with it)
     sel.endEdit('api'); // a text box being edited keeps its draft first
-    const r = word ? edits.reorderElement(scene, id, to) : drop ? edits.placeElement(scene, id, to.target, to.side) : edits.reorderAdded(id, to);
+    const r = word ? edits.reorderElement(scene, target, to) : drop ? edits.placeElement(scene, id, to.target, to.side) : edits.reorderAdded(id, to);
     if (!r.ok) {
       if (!unit && sel.id !== id) sel.select(id);
       const why = { unsupported: `${q} is inside alternate content, so its order cannot be changed here`, 'other-level': `${q} can only be moved among the layers on its own level (it cannot leave its group or enter another one)`, 'unknown-target': 'The layers changed while you were dragging, so nothing was moved', 'target-deleted': 'The layers changed while you were dragging, so nothing was moved', 'stale-scene': 'The layers changed while you were dragging, so nothing was moved', hidden: `${q} is hidden, so its order cannot be changed here` }[r.reason] || 'This element could not be moved in the stacking order';
@@ -239,7 +241,8 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       const lvl = r.parentId != null ? ' in its group' : '';
       return note(`${q} is already ${to === 'front' || to === 'forward' ? `in front of the others${lvl}` : to === 'back' || to === 'backward' ? `behind the others${lvl}` : 'in that place'}`);
     }
-    const said = { front: `Brought ${q} to the front`, back: `Sent ${q} to the back`, forward: `Brought ${q} forward`, backward: `Sent ${q} backward` }[to] || `Moved ${q} to layer ${r.count - r.to} of ${r.count} from the top`;
+    let said = { front: `Brought ${q} to the front`, back: `Sent ${q} to the back`, forward: `Brought ${q} forward`, backward: `Sent ${q} backward` }[to] || `Moved ${q} to layer ${r.count - r.to} of ${r.count} from the top`;
+    if (target !== id) said += ' together with its group'; // (the element itself did not move: its wrapper group did)
     pendingNote = `${said} (preview only: not saved).`;
     draw(i); // the slide is drawn again in the new order; the element stays selected
   }

@@ -81,7 +81,7 @@ import { MIN_PT, FLAT_PT, MAX_TIMES, SAME_PT } from './resize-limits.js';
 import { paraRtl, isBlankText, defaultFrame, shapeFrame, ADDED_KINDS, ICON_KIND, KIND_LABEL } from './textbox.js';
 import { validateIcon, iconFrame } from './icons.js';
 import { planDelete, referenceReport } from './native-delete.js';
-import { planMove, planDrop, layerTree, arrangeInfo, stackZ, resolveOrder } from './native-layers.js';
+import { planMove, planDrop, layerTree, arrangeInfo, arrangeUnit, moveReport, stackZ, resolveOrder } from './native-layers.js';
 
 const E = 12700;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -585,6 +585,18 @@ export function createEditState() {
     stacksFor(part) { return [...stacks.values()].filter((r) => r.part === part).map(copyStack); },
     listStacks() { return [...stacks.values()].map(copyStack); },
     hasStack(part, parentId = null) { return stacks.has(sk(part, parentId)); },
+    /**
+     * Wrapped pictures: the element the four buttons move for the SELECTED element `id`: its wrapper group when it is the only child of one (design-tool exports wrap every picture in a group of its own, and a group cannot
+     * be selected on the slide), else `id` itself (arrangeUnit in js/model/native-layers.js). The element never leaves its group: the group moves with it, through reorderElement like any other element. An element that is
+     * refused on its own (hidden, deleted, inside alternate content, ...) is returned as it is, so reorderElement gives ITS reason. Reads only.
+     */
+    arrangeUnit(scene, id) {
+      const part = scene && scene.part;
+      const own = planMove(scene, id, 'front', { gone: goneOf(part), addedIds: new Set(addedIdsOf(part)), saved: savedOf(part) });
+      return own.ok ? arrangeUnit(scene, id) : id;
+    },
+    /** Wrapped pictures: diagnostics for one button move of `id` (see moveReport in js/model/native-layers.js): the exact refusal reason, or why nothing changes. Reads only. */
+    moveReport(scene, id, to) { const part = scene && scene.part; return moveReport(scene, id, to, { gone: goneOf(part), addedIds: new Set(addedIdsOf(part)), saved: savedOf(part) }); },
     /** Replace the text of a box: `texts` = one string per paragraph, exactly as typed (a paragraph's direction follows its first strong letter). Returns { ok, changed, empty } (`empty`: nothing but white space is left). */
     setAddedText(id, texts) {
       const r = added.get(id); if (!r) return { ok: false, reason: 'unknown-box' }; if (r.kind !== 'textbox') return { ok: false, reason: 'not-a-text-box' };
