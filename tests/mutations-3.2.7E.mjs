@@ -58,7 +58,7 @@ const MUTATIONS = [
   M('p-mark-still', R, 'mark(i, true); addOff(true);', 'mark(i); addOff(true);', 'every redraw scrolls the dialog back up to the slide strip'),
   M('p-hint-text', R, "const t = r.paras.map((p) => p.text).join(' ')", "const t = r.paras.map((p) => p.text).join('')", 'the text hint joins paragraphs without a space'),
   // --- the panel: rows, buttons, drag, keys
-  M('l-reverse', L, 'items.slice().reverse().map', 'items.slice().map', 'the list shows the lowest first'),
+  M('l-reverse', L, 'const full = items.slice().reverse();', 'const full = items.slice();', 'the list shows the lowest first'),
   M('l-hidden', L, 'el.hidden = items.length === 0 && !(arrange && arrange.show);', 'el.hidden = false;', 'an empty panel is shown'),
   M('l-ops-swapped', L, "(up ? k < top : k > 0)", "(up ? k > 0 : k < top)", 'the up buttons are off where the down buttons should be'),
   M('l-ops-edge', L, "(up ? k < top : k > 0)", "(up ? k <= top : k > 0)", 'Bring to front stays on for the topmost'),
@@ -79,7 +79,7 @@ const MUTATIONS = [
   M('l-stop-keys', L, "if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation();", '', 'keys typed in the panel reach the dialog (arrows change the slide)'),
   M('l-alt-swap', L, "onOrder(id, e.key === 'ArrowUp' ? 'forward' : 'backward'); return;", "onOrder(id, e.key === 'ArrowUp' ? 'backward' : 'forward'); return;", 'Alt+Up sends backward'),
   M('l-alt-only', L, "(e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey", "(e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.altKey", 'Alt+Shift+Up / Ctrl+Alt+Up reorder'),
-  M('l-mods', L, 'if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;\n    const go', 'const go', 'Shift+Up / Ctrl+Up move the focus'),
+  M('l-mods', L, 'if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;\n    if (e.key === \'ArrowLeft\' || e.key === \'ArrowRight\') {', 'if (e.key === \'ArrowLeft\' || e.key === \'ArrowRight\') {', 'Shift+Up / Ctrl+Up move the focus'),
   M('l-arrows', L, "{ ArrowUp: k - 1, ArrowDown: k + 1, Home: 0, End: all.length - 1 }[e.key]", "{ ArrowUp: k + 1, ArrowDown: k - 1, Home: 0, End: all.length - 1 }[e.key]", 'Up moves down the list'),
   M('l-restore-focus', L, 'if (enabled) restoreFocus();', '', 'the focus is lost after every redraw'),
   M('l-focus-row', L, 'want = { id: it.id }; onSelect(it.id);', 'onSelect(it.id);', 'the chosen row loses the focus'),
@@ -92,7 +92,7 @@ const MUTATIONS = [
   // --- the stylesheet
   M('c-hidden', C, '.sf-layers[hidden] { display: none; }', '', 'a hidden panel is still shown (its display rule wins over [hidden])'),
   M('c-touch', C, 'cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none;', 'cursor: grab; user-select: none; -webkit-user-select: none;', 'a finger on the grip scrolls the page instead of dragging'),
-  M('c-drop-line', C, '.sf-layer[data-drop="before"]::before { top: -3px; }', '.sf-layer[data-drop="before"]::before { top: 40px; }', 'the drop line is drawn in the wrong place'),
+  M('c-drop-line', C, '.sf-layer[data-drop="before"]::before { top: -2px; }', '.sf-layer[data-drop="before"]::before { top: 40px; }', 'the drop line is drawn in the wrong place'),
 ];
 
 const run = (cwd, script) => new Promise((resolve) => {

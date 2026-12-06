@@ -41,7 +41,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, title: 'Remove the selected element (Delete). An element of the file is only removed in this preview: the file is not changed.', 'aria-keyshortcuts': 'Delete Backspace', onclick: () => removeSelected() }, 'Remove');
   const dupBtn = h('button', { type: 'button', class: 'btn sf-add-dup', 'data-act': 'duplicate-added', disabled: true, title: 'Duplicate the selected element (Ctrl+D, or Cmd+D on a Mac)', 'aria-keyshortcuts': 'Control+D Meta+D', onclick: () => duplicateSelected() }, 'Duplicate'); // Phase 3.2.7-D
   const lib = elementLibrary({ onInsert: (icon) => addIcon(icon) }); // Phase 3.2.7-C: the Element Library (a searchable panel of icons); its button sits in the row of the add buttons, its panel floats under that row
-  const layers = layersPanel({ onSelect: (id) => selectLayer(id), onOrder: (id, op) => reorderLayer(id, op), onMove: (id, to) => reorderLayer(id, to) }); // Phase 3.2.7-E: the layers panel (the elements made in the preview, top layer first) and the arrange buttons; the order itself is the edit-state's
+  const layers = layersPanel({ onSelect: (id) => selectLayer(id), onOrder: (id, op) => reorderLayer(id, op), onMove: (id, to) => reorderLayer(id, to), onInvalid: (id, why) => layerRefused(id, why) }); // Phase 3.2.7-E: the layers panel (the elements made in the preview, top layer first) and the arrange buttons; the order itself is the edit-state's
   const align = alignPanel({ onAlign: (mode) => alignSelected(mode), onDistribute: (axis) => distributeSlide(axis), onSnap: (on) => setSnap(on) }); // Phase 3.2.7-F: align the selected element made in the preview to the slide, distribute the elements made on it, the Snap switch; the move itself is the selection controller's
   const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); layers.setEnabled(!off); align.setEnabled(!off); if (off) { removeBtn.disabled = true; dupBtn.disabled = true; } };
   const setActs = (id) => { removeBtn.disabled = !id; dupBtn.disabled = !(id && edits.isAdded(id)); }; // Remove works on any selected element (Native N2: also the file's own, in the preview only); Duplicate on the elements made in the preview only
@@ -198,7 +198,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const unit = cur && scene ? edits.arrangeUnit(scene, cur) : cur; const uinfo = unit && unit !== cur && info && info.ok ? edits.layerInfo(scene, unit) : info; // (an element that is the only child of a group is arranged through the group: the buttons follow the group)
     let shown = null; if (cur && !rows.some((r) => r.id === cur)) for (let e = scene && scene.byId.get(cur); e && e.parentId != null;) { e = scene.byId.get(e.parentId); if (e && rows.some((r) => r.id === e.id)) { shown = e.id; break; } } // (not a row of its own: shown on the nearest row above it)
     const why = (r) => (r.hidden ? ' · hidden' : r.why === 'unplaced' ? ' · no position' : r.why === 'not-drawn' ? ' · not drawn' : '');
-    const item = (r) => { const m = r.added ? edits.getAdded(r.id) : null; return { id: r.id, name: m ? m.name : r.kind === 'alt' ? 'Alternate content' : r.name || KIND[r.kind] || r.kind, kind: m ? m.kind : r.kind, hint: m ? hint(m) : `${KIND[r.kind] || r.kind}${why(r)}`, parentId: r.parentId, depth: r.depth, container: r.container, movable: r.movable, why: r.why }; };
+    const item = (r) => { const m = r.added ? edits.getAdded(r.id) : null; return { id: r.id, name: m ? m.name : r.kind === 'alt' ? 'Alternate content' : r.name || KIND[r.kind] || r.kind, kind: m ? m.kind : r.kind, hint: m ? hint(m) : `${KIND[r.kind] || r.kind}${why(r)}`, parentId: r.parentId, depth: r.depth, container: r.container, movable: r.movable, why: r.why, unit: r.parentId != null && scene ? edits.arrangeUnit(scene, r.id) : r.id }; }; // (unit: what a drag of this row really moves, the same element the four buttons move: a picture alone in a wrapper moves its wrapper)
     layers.sync({ items: rows.slice().reverse().map(item), selected: cur, shown, arrange: { show: !!sel && sel.selectableCount > 0, forward: !!(uinfo && uinfo.ok && uinfo.canForward), backward: !!(uinfo && uinfo.ok && uinfo.canBackward) } });
     layersFor = i;
   }
@@ -212,6 +212,12 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     if (e.kind === 'group' || e.kind === 'alt') { sel.endEdit('api'); layerPick = { slide: index, id }; picked = null; sel.clear(); syncLayers(index, null); selNote.textContent = `${e.kind === 'alt' ? 'Alternate content' : 'Group'}${e.name && e.kind !== 'alt' ? ` “${e.name}”` : ''} chosen on the Layers panel: it is arranged as one unit (click a layer inside it to select that element).`; return; }
     if (!sel.select(id)) { selNote.textContent = `${e.name ? `“${e.name}”` : 'This element'} is not drawn, so it cannot be selected.`; syncLayers(index, sel.id); }
     // (a selection that succeeded: onChange updates the panel, the buttons and the status line)
+  }
+  /** A drag of a layer released where nothing can be dropped ('level'), or a press on a layer that cannot be moved ('fixed'): nothing changes, the status line says why. */
+  function layerRefused(id, why) {
+    const scene = scenes.get(index); const e = scene && scene.byId.get(id); const q = e && e.name ? `“${e.name}”` : 'This layer';
+    const text = why === 'fixed' ? `${q} cannot be moved (it is hidden or not drawn)` : `${q} can only be moved among the layers on its own level (it cannot leave its group or enter another one)`;
+    if (sel && sel.id) refuse(text); else selNote.textContent = `${text}.`;
   }
   /**
    * Phase 3.2.7-E: change the stacking order of an element: `to` = 'front' | 'forward' | 'backward' | 'back' (the buttons, Alt+arrows) or an index from the lowest among the elements the preview added (the old drop on the list). Only the
@@ -227,9 +233,9 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const name = scene.byId.get(id)?.name; const q = name ? `“${name}”` : 'the element';
     const unit = ['group', 'alt'].includes(scene.byId.get(id)?.kind); // (not selectable on the slide: the panel keeps it chosen)
     const note = (text) => { if (sel.id) refuse(text); else selNote.textContent = `${text}.`; };
-    const target = word ? edits.arrangeUnit(scene, id) : id; // (an element that is the only child of a group is arranged through the group, which moves with it)
+    const target = word || drop ? edits.arrangeUnit(scene, id) : id; // (an element that is the only child of a group is arranged through the group, which moves with it: for the buttons and for a drop on the panel alike)
     sel.endEdit('api'); // a text box being edited keeps its draft first
-    const r = word ? edits.reorderElement(scene, target, to) : drop ? edits.placeElement(scene, id, to.target, to.side) : edits.reorderAdded(id, to);
+    const r = word ? edits.reorderElement(scene, target, to) : drop ? edits.placeElement(scene, target, to.target, to.side) : edits.reorderAdded(id, to);
     if (!r.ok) {
       if (!unit && sel.id !== id) sel.select(id);
       const why = { unsupported: `${q} is inside alternate content, so its order cannot be changed here`, 'other-level': `${q} can only be moved among the layers on its own level (it cannot leave its group or enter another one)`, 'unknown-target': 'The layers changed while you were dragging, so nothing was moved', 'target-deleted': 'The layers changed while you were dragging, so nothing was moved', 'stale-scene': 'The layers changed while you were dragging, so nothing was moved', hidden: `${q} is hidden, so its order cannot be changed here` }[r.reason] || 'This element could not be moved in the stacking order';

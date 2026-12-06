@@ -397,7 +397,7 @@ async function openRendered(pg, name, file = SEL) {
   // the indicator while dragging, and Escape cancels
   await dragRow((await panel()).rows.at(-1).id, { row: (await panel()).rows[0].id, at: 'top' }, { hold: true });
   const ind = await ui.evaluate(() => ({ line: (() => { const r = document.querySelector('.sf-layer[data-drop="before"]'); const c = r && getComputedStyle(r, '::before'); return c ? [c.top, c.height, c.position] : null; })(), dragging: document.querySelector('.sf-layer-list').dataset.dragging, drop: [...document.querySelectorAll('.sf-layer')].map((r) => r.dataset.drop || ''), ghost: [...document.querySelectorAll('.sf-layer')].filter((r) => r.dataset.dragging === 'true').length }));
-  ok(ind.dragging === 'true' && ind.drop[0] === 'before' && ind.drop.filter(Boolean).length === 1 && ind.ghost === 1 && ind.line && ind.line.join() === '-3px,3px,absolute', 'while dragging the list shows one drop line (a 3 px bar just above the row the pointer is over) and dims the row being dragged', ind);
+  ok(ind.dragging === 'true' && ind.drop[0] === 'before' && ind.drop.filter(Boolean).length === 1 && ind.ghost === 1 && ind.line && ind.line.join() === '-2px,3px,absolute', 'while dragging the list shows one drop line (a 3 px bar just above the row the pointer is over) and dims the row being dragged', ind);
   const dlgOpen = () => ui.evaluate(() => document.querySelector('dialog.modal')?.open === true);
   await ui.keyboard.press('Escape'); await ui.waitForTimeout(150);
   const ind2 = await ui.evaluate(() => ({ dragging: document.querySelector('.sf-layer-list').dataset.dragging || '', drops: [...document.querySelectorAll('.sf-layer')].filter((r) => r.dataset.drop).length }));

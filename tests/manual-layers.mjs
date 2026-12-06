@@ -191,7 +191,7 @@ section('the real modules in the page: layerTree, planDrop, placeElement on the 
       const { layersPanel } = await import('/js/ui/layers.js'); const moves = []; const pn = layersPanel({ onMove: (id, to) => moves.push([id, to]) }); document.body.append(pn.el);
       const items = []; for (let d = 8; d >= 0; d--) items.push({ id: `r${d}`, name: `row ${d}`, kind: 'shape', hint: '', parentId: d ? `r${d - 1}` : null, depth: d, container: d < 8, movable: true });
       pn.sync({ items, selected: 'r3', arrange: { show: true, forward: true, backward: true } });
-      const rows = [...pn.el.querySelectorAll('.sf-layer')]; const lefts = rows.map((r) => Math.round(r.getBoundingClientRect().left));
+      const rows = [...pn.el.querySelectorAll('.sf-layer')]; const lefts = rows.map((r) => Math.round(r.querySelector('.sf-layer-name').getBoundingClientRect().left)); // (the indent is on the name: the handles stay in one column)
       ck(rows.map((r) => r.dataset.depth).join() === '0,1,2,3,4,5,5,5,5' && lefts[5] > lefts[4] && lefts[6] === lefts[5] && lefts[8] === lefts[5], 'a very deep tree: nine levels are indented five steps at most (the same indent from the fifth on)', { d: rows.map((r) => r.dataset.depth), lefts });
       ck(pn.el.querySelector('.sf-layer[data-selected="true"]')?.dataset.id === 'r3', 'the selected row is marked', 0);
       pn.sync({ items: [{ id: 'a', name: 'a' }, { id: 'b', name: 'b' }], selected: null }); ck(pn.el.querySelectorAll('.sf-layer').length === 2 && pn.el.querySelector('.sf-layer').dataset.depth === '0' && pn.el.querySelector('.sf-layer').dataset.movable === 'true', 'a flat list of plain rows (the 3.2.7-E contract) is one level, every row movable', 0);
@@ -338,7 +338,7 @@ const SH = (id) => id.replace(/^ppt\/slides\/slide\d+\.xml/, '');
   p = await panel(); ok(p.rows.join(' ') === tree0 && p.count === '19 layers', 'the panel lists every element, a group followed by what is inside it', p.rows);
   ok(p.depth.join(' ') === '#26:0 #28:1 #27:1 #23:0 #25:1 #24:1 #21:0 #22:1 #19:0 #20:1 #18:0 #11:0 #17:1 #13:1 #16:2 #15:2 #14:2 #12:1 #10:0', 'children are indented one level per group (groups in groups too)', p.depth);
   ok(p.movable['#21'] === false && p.movable['#22'] === false && p.movable['#11'] && p.movable['#12'], 'the group with nothing drawn and its hidden child cannot be dragged; the others can', p.movable);
-  const indent = await ui.evaluate(() => [...document.querySelectorAll('.sf-layer')].map((r) => Math.round(r.getBoundingClientRect().left - document.querySelector('.sf-layer-list').getBoundingClientRect().left)));
+  const indent = await ui.evaluate(() => [...document.querySelectorAll('.sf-layer')].map((r) => Math.round(r.querySelector('.sf-layer-name').getBoundingClientRect().left - document.querySelector('.sf-layer-list').getBoundingClientRect().left)));
   ok(indent[0] === indent[10] && indent[1] > indent[0] && indent[14] > indent[12] && indent[12] > indent[11], 'the indent really grows with the level', indent);
   const kids = (list, g) => { const i = list.indexOf(g); return i; };
   const contigDom = async () => { const d = await domList(); const all = { '#11': ['#12', '#13', '#14', '#15', '#16', '#17'], '#13': ['#14', '#15', '#16'], '#23': ['#24', '#25'], '#26': ['#27', '#28'] }; for (const [g, c] of Object.entries(all)) { const ix = c.filter((k) => d.includes(k)).map((k) => d.indexOf(k)); if (Math.min(...ix) !== d.indexOf(g) + 1 || Math.max(...ix) - Math.min(...ix) + 1 !== ix.length) return `block of ${g}`; } return null; };
@@ -355,7 +355,7 @@ const SH = (id) => id.replace(/^ppt\/slides\/slide\d+\.xml/, '');
   dd = await dom(); const rowsBefore = (await panel()).rows.join(' '); const stBefore = await status();
   pr = await dragTo('#12', ['#18', 0.5], { hold: true, probeIt: true });
   ok(pr.dropOk === 'false' && pr.drop.length === 0 && pr.noDrop.includes('#18'), 'a child over a row of another level: no line, the list says it is not a place', pr);
-  await ui.mouse.up(); await idle(); ok((await dom()) === dd && (await panel()).rows.join(' ') === rowsBefore && (await status()) === stBefore, 'released there: nothing moves (it cannot leave its group) and nothing is said', { d: await dom(), dd });
+  await ui.mouse.up(); await idle(); ok((await dom()) === dd && (await panel()).rows.join(' ') === rowsBefore && /own level/.test(await status()), 'released there: nothing moves (it cannot leave its group) and the status line says it stays on its own level', { d: await dom(), dd, st: await status() });
   pr = await dragTo('#12', ['#23', 0.5], { hold: true, probeIt: true }); await ui.mouse.up(); await idle(); ok(pr.dropOk === 'false' && (await dom()) === dd, 'and not into another group either', pr);
   // a root element over a group's children: it is dropped next to the GROUP (unit), never inside
   pr = await dragTo('#18', ['#14', 0.75], { hold: true, probeIt: true });

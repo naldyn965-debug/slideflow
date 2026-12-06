@@ -43,12 +43,13 @@ async function open({ touch, noTouchAction }) {
   await tap('.tpl:has-text("tch") >> text=Preview'); await ui.waitForSelector('.film-item'); await tap('role=tab[name="Rendered"]'); await ui.waitForSelector('.rendered-host .sf-slide .sf-el');
   await ui.waitForTimeout(700); await ui.waitForFunction(() => !document.querySelector('.sf-add-tb').disabled);
   if (noTouchAction) await ui.evaluate(() => { const s = new CSSStyleSheet(); s.replaceSync('.sf-layer-grip { touch-action: auto !important; }'); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; });
-  await ui.evaluate(() => { const l = document.querySelector('.sf-layer-list'); l.style.scrollBehavior = 'auto'; l.scrollIntoView({ block: 'center' }); l.scrollTop = 0; window.__ev = []; for (const t of ['pointerdown', 'pointercancel', 'touchstart']) window.addEventListener(t, (e) => window.__ev.push(t + (e.defaultPrevented ? ':prevented' : '') + ':' + (e.target.closest?.('.sf-layer-grip') ? 'grip' : e.target.closest?.('.sf-layer-pick') ? 'pick' : 'other')), t === 'pointercancel'); });
+  await ui.evaluate(() => { const l = document.querySelector('.sf-layer-list'); l.style.scrollBehavior = 'auto'; l.scrollIntoView({ block: 'center' }); l.scrollTop = 0; const md = document.querySelector('.modal'); if (md) md.scrollTop = Math.max(0, md.scrollTop - 150); /* (the taller list leaves the dialog scrolled to its very end, where the page's own one-line status change below it - 3 lines to 2, the same in the original - clamps the scroll position: keep the dialog away from its end so this suite measures what it means to measure) */ window.__ev = []; for (const t of ['pointerdown', 'pointercancel', 'touchstart']) window.addEventListener(t, (e) => window.__ev.push(t + (e.defaultPrevented ? ':prevented' : '') + ':' + (e.target.closest?.('.sf-layer-grip') ? 'grip' : e.target.closest?.('.sf-layer-pick') ? 'pick' : 'other')), t === 'pointercancel'); });
   const cdp = touch ? await ctx.newCDPSession(ui) : null;
   const o = { ui, ctx, cdp, touch };
   o.rows = () => ui.evaluate(() => [...document.querySelectorAll('.sf-layer')].map((r) => r.querySelector('.sf-layer-name').textContent));
   o.drawn = () => ui.evaluate(() => { const nm = new Map([...document.querySelectorAll('.sf-layer')].map((r) => [r.dataset.id, r.querySelector('.sf-layer-name').textContent])); return [...document.querySelectorAll('.rendered-host .sf-slide > .sf-el')].filter((n) => n.dataset.kind !== 'group').map((n) => nm.get(n.dataset.id)).filter(Boolean); });
   o.box = (name, part = '.sf-layer-grip') => ui.evaluate(([n, p]) => { const r = [...document.querySelectorAll('.sf-layer')].find((x) => x.querySelector('.sf-layer-name').textContent === n).querySelector(p).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top, h: r.height, left: r.left, w: r.width }; }, [name, part]);
+  o.rowBox = (name) => ui.evaluate((n) => { const r = [...document.querySelectorAll('.sf-layer')].find((x) => x.querySelector('.sf-layer-name').textContent === n).getBoundingClientRect(); return { top: r.top, h: r.height }; }, name);
   o.scrolls = () => ui.evaluate(() => ({ page: scrollY + scrollX, vv: visualViewport ? visualViewport.offsetTop + visualViewport.offsetLeft : 0, list: document.querySelector('.sf-layer-list').scrollTop, modal: document.querySelector('.modal')?.scrollTop ?? 0 }));
   o.state = () => ui.evaluate(() => { const l = document.querySelector('.sf-layer-list'); const rs = [...l.children]; return { dragging: l.dataset.dragging || null, dropOk: l.dataset.dropOk ?? null, dragRows: rs.filter((r) => r.dataset.dragging).map((r) => r.querySelector('.sf-layer-name').textContent), lines: rs.filter((r) => r.dataset.drop).map((r) => r.querySelector('.sf-layer-name').textContent + ':' + r.dataset.drop), dim: rs.filter((r) => r.dataset.noDrop).length }; });
   const send = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((p, i) => ({ x: p.x, y: p.y, id: i })) });
@@ -87,10 +88,10 @@ section('1. Touch drag from the grip: feedback, a valid drop, nothing else moves
 section('2. Touch: an invalid target, cancellation (touchcancel), a layer never leaves its group');
 {
   const o = await open({ touch: true });
-  const t = await o.box('s-top'); await o.press('pf-b'); await o.moveTo(t.y); // pf-b is the only child of W-B: s-top is not among its siblings
-  const bad = await o.state();
-  ok(bad.dragging === 'true' && bad.dropOk === 'false' && bad.lines.length === 0 && bad.dim === 7, 'over a row that is not a sibling: no drop line, the list says "not here", the 7 other rows are dimmed', bad);
-  await o.release(); ok(same(await o.rows(), START) && same(await o.drawn(), ['s-bg', 'pf-a', 's-mid', 'pf-b', 's-top', 'pf-root']), 'dropping there changes nothing (pf-b cannot leave W-B)', await o.rows());
+  const t = await o.rowBox('s-top'); await o.press('pf-b'); await o.moveTo(t.top + t.h * 0.25); // pf-b is the only child of W-B: it is dragged as W-B, which IS a sibling of s-top (the old file asserted the defect here; invalid targets are tested in layers-drag.mjs, slide 3)
+  const ok1 = await o.state();
+  ok(ok1.dragging === 'true' && ok1.dropOk === 'true' && ok1.lines.length === 1 && ok1.lines[0] === 's-top:before' && ok1.dim === 0, 'over s-top: the wrapped picture is dragged as its wrapper, a valid line above s-top, no row is "not here"', ok1);
+  await o.cancel(); ok(same(await o.rows(), START), 'cancelled: nothing changes', await o.rows());
   const e1 = await o.state(); ok(e1.dragging === null && e1.dim === 0 && e1.lines.length === 0, 'the feedback is gone', e1);
   const pb = await o.box('pf-b'); await o.press('s-top'); await o.moveTo(pb.y + pb.h * 0.35);
   ok((await o.state()).lines.length === 1, 'a second drag starts normally (s-top over the group block shows a line)');
@@ -151,8 +152,8 @@ section('5. Desktop mouse drag from the grip (unchanged)');
   const tg = await o.box('s-top'); await o.press('pf-root'); await o.moveTo(tg.y + tg.h * 0.3); const mid = await o.state();
   ok(mid.dragging === 'true' && mid.dropOk === 'true' && mid.lines.length === 1 && mid.lines[0] === 'W-B:before', 'mouse: the same feedback and the same line', mid);
   await o.release(); ok(same(await o.rows(), ['s-top', 'pf-root', 'W-B', 'pf-b', 's-mid', 'W-A', 'pf-a', 's-bg']) && same(await o.drawn(), ['s-bg', 'pf-a', 's-mid', 'pf-b', 'pf-root', 's-top']), 'mouse: the same drop, the same drawn order as with the finger', [await o.rows(), await o.drawn()]);
-  const t = await o.box('s-top'); await o.press('pf-b'); await o.moveTo(t.y); const bad = await o.state(); await o.release();
-  ok(bad.dropOk === 'false' && bad.lines.length === 0 && same(await o.rows(), ['s-top', 'pf-root', 'W-B', 'pf-b', 's-mid', 'W-A', 'pf-a', 's-bg']), 'mouse: an invalid target shows "not here" and drops nothing', [bad, await o.rows()]);
+  const t = await o.rowBox('s-top'); await o.press('pf-b'); await o.moveTo(t.top + t.h * 0.25); const okm = await o.state(); await o.release();
+  ok(okm.dropOk === 'true' && okm.lines.length === 1 && okm.dim === 0 && same(await o.rows(), ['W-B', 'pf-b', 's-top', 'pf-root', 's-mid', 'W-A', 'pf-a', 's-bg']), 'mouse: pf-b over s-top moves its wrapper above s-top (the same drop with the finger)', [okm, await o.rows()]);
   const ev = await o.events(); ok(!ev.some((e) => e.startsWith('touchstart')), 'no touch events on desktop', ev);
   await o.ctx.close();
 }

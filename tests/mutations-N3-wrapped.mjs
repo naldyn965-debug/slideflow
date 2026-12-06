@@ -31,7 +31,7 @@ const MUTATIONS = [
   M('e-off', E, "return own.ok ? arrangeUnit(scene, id) : id;", "return id;", 'the edit-state never resolves a unit'),
   M('e-report-ctx', E, "moveReport(scene, id, to) { const part = scene && scene.part; return moveReport(scene, id, to, { gone: goneOf(part), addedIds: new Set(addedIdsOf(part)), saved: savedOf(part) }); },", "moveReport(scene, id, to) { return moveReport(scene, id, to, {}); },", 'the diagnostics ignore what is deleted in the preview'),
   // ---- the page (js/ui/rendered.js)
-  M('r-target', R, "const target = word ? edits.arrangeUnit(scene, id) : id;", "const target = id;", 'the buttons move the picture itself, not its group'),
+  M('r-target', R, "const target = word || drop ? edits.arrangeUnit(scene, id) : id;", "const target = id;", 'the buttons move the picture itself, not its group'),
   M('r-uinfo', R, "const uinfo = unit && unit !== cur && info && info.ok ? edits.layerInfo(scene, unit) : info;", "const uinfo = info;", 'the buttons follow the picture, not its group (they stay off)'),
   M('r-uinfo-cur', R, "edits.layerInfo(scene, unit) : info;", "edits.layerInfo(scene, cur) : info;", 'the buttons follow the picture again (they stay off)'),
   M('r-note', R, "if (target !== id) said += ' together with its group';", "", 'the status line does not say the group moved'),
