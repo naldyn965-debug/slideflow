@@ -299,7 +299,7 @@ async function openRendered(pg, name, file = SEL) {
 
   // Remove button on a file element
   await clickEl('front-rect'); ok((await selName()) === 'front-rect', 'a file element (front-rect) is selected');
-  ok((await acts()).rm === false && (await acts()).dup === true, 'Remove is ON for an element of the file, Duplicate stays off (it is for elements made in the preview)', await acts());
+  ok((await acts()).rm === false && (await acts()).dup === false, 'Remove is ON for an element of the file, and so is Duplicate (Native N4: file elements can be duplicated too)', await acts());
   await ui.click('.sf-add-rm'); await idle();
   let now = await els();
   ok(now.length === n0 - 1 && !now.find((e) => e.name === 'front-rect') && (await selId()) === null, 'Remove: front-rect is gone from the drawn slide and nothing is selected');
@@ -341,8 +341,9 @@ async function openRendered(pg, name, file = SEL) {
   await ui.click('.sf-add [data-shape="rect"]'); await idle(); const mine = await selName();
   ok(/^Rectangle \d+$/.test(mine) && (await acts()).rm === false && (await acts()).dup === false, 'an element added in the preview: Remove and Duplicate are on');
   await ui.keyboard.press('Delete'); await idle(); ok(!(await byName(mine)) && /^Removed “Rectangle \d+”\.$/.test(await status()), 'removing it keeps the old message and behaviour ("Removed “Rectangle n”.")');
-  await clickEl('h-line'); await ui.keyboard.press('Control+d'); await ui.waitForTimeout(300);
-  ok(!!(await byName('h-line')) && /cannot be duplicated/.test(await status()), 'Ctrl+D on a file element still duplicates nothing and says so');
+  const nHl = (await els()).length; await clickEl('h-line'); await ui.keyboard.press('Control+d'); await ui.waitForTimeout(500);
+  ok(!!(await byName('h-line')) && /^Duplicated “h-line” as “h-line \d+”/.test(await status()) && (await els()).length === nHl + 1, 'Ctrl+D on a file element copies it (Native N4)', [await status(), nHl, (await els()).length]);
+  await ui.keyboard.press('Delete'); await idle(); ok((await els()).length === nHl && !(await els()).some((e) => /^h-line \d+$/.test(e.name)), 'and Delete removes that copy again (the rest of this test is unchanged)', [nHl, (await els()).length]);
 
   // navigation: gone stays gone for as long as the deck is open
   const goneNames = ['front-rect', 'circle', 'under-rect', 'diag-line', 'g-child-a', 'g-child-b', 'grp'];

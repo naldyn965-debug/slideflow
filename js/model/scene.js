@@ -282,8 +282,11 @@ export async function buildScene(parsed, index, { added = null, deleted = null }
   const ps = parsed.slides[index];
   if (!ps) throw new RangeError(`No slide at index ${index}`);
   const doc = await partDoc(ctx, ps.part);
-  const rels = await partRels(ctx, ps.part);
-  const lRel = [...rels.values()].find((r) => r.kind === 'slideLayout');
+  const fileRels = await partRels(ctx, ps.part);
+  // Native N4: the copies of original elements (kind 'clone') carry relationships of their own (a fresh id each, the same part behind it). They are added to a COPY of the slide's relationships, so the cached file relationships are never written and a scene built without copies has exactly the file's.
+  const copyRels = added && added.some((r) => r.rels && r.rels.length) ? added.flatMap((r) => r.rels || []) : [];
+  const rels = copyRels.length ? new Map([...fileRels, ...copyRels.map((x) => [x.rid, { kind: x.kind, target: x.target, external: !!x.external }])]) : fileRels;
+  const lRel = [...fileRels.values()].find((r) => r.kind === 'slideLayout');
   const layout = lRel ? await loadLayout(ctx.zip, lRel.target, ctx.env) : null;
   const master = layout?.master || (await firstMaster(ctx));
   if (layout?.doc) ctx.docs.set(layout.path, layout.doc);

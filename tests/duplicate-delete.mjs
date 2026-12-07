@@ -93,7 +93,7 @@ section('static guards: one implementation, no second copy of anything');
 {
   const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
   const rd = strip(read('js/ui/rendered.js')); const es = strip(read('js/model/edit-state.js'));
-  ok((es.match(/duplicateAdded\(/g) || []).length === 1 && (rd.match(/edits\.duplicateAdded\(/g) || []).length === 1, 'the copy is made in exactly one place (edit-state.duplicateAdded) and the page calls it from exactly one place');
+  ok((es.match(/duplicateAdded\(scene, id\) \{/g) || []).length === 1 && (rd.match(/edits\.duplicateElement\(/g) || []).length === 1 && !/edits\.duplicateAdded\(/.test(rd), 'the copy of an element made in the preview is made in exactly one place (edit-state.duplicateAdded) and the page calls ONE function, edit-state.duplicateElement, from exactly one place (Native N4: it also copies the file\'s own elements)');
   ok((rd.match(/edits\.removeAdded\(/g) || []).length === 2 && /function removeSelected/.test(rd) && !/removeAdded\([^)]*\)[^;]*removeAdded/.test(rd), 'removal still goes through edit-state.removeAdded (the Remove button and the keys share removeSelected)');
   ok(/dupBtn[^;]*duplicateSelected\(\)/.test(rd) && /removeBtn[^;]*removeSelected\(\)/.test(rd) && /if \(dup\) \{ if \(!e\.repeat\) duplicateSelected\(\); return; \}/.test(rd) && /removeSelected\(\);\s*\}/.test(rd), 'the buttons and the keys call the same two functions (duplicateSelected, removeSelected)');
   ok((rd.match(/document\.addEventListener\('keydown', onKey\)/g) || []).length === 1 && (rd.match(/document\.removeEventListener\('keydown', onKey\)/g) || []).length === 1, 'one keydown listener on the document, removed when the panel is disposed');
@@ -326,14 +326,18 @@ async function openRendered(pg, name, file = SEL) {
   await ui.mouse.click(...(await center(ic.id))); await ui.waitForTimeout(300); await press('Delete');
   ok((await added()).length === 1, 'the icon is deleted too');
 
-  // the file's own elements: not duplicated; since Native N2 they CAN be removed (in the preview only; the new behaviour is covered in full by tests/native-delete.mjs)
+  // the file's own elements: since Native N2 they CAN be removed and since Native N4 they CAN be duplicated (in the preview only; covered in full by tests/native-delete.mjs and tests/native-duplicate.mjs)
   const fileNow = (await els()).filter((e) => !e.added).length;
   await ui.mouse.click(...(await at(450, 300))); await ui.waitForTimeout(400); const fe = await selEl();
-  ok(fe && !fe.added && (await acts()).dup && !(await acts()).rm, 'an element of the file can be selected: Duplicate is off for it, Remove is on (Native N2)', fe && fe.name);
-  await ui.keyboard.press('Control+d'); await ui.waitForTimeout(300);
-  ok((await added()).length === 1 && (await els()).length === fileNow + 1 && (await selId()) === fe.id && /cannot be duplicated/.test(await status()), 'Ctrl+D on an element of the file duplicates nothing and says why', await status());
-  await ui.evaluate(() => document.querySelector('.sf-add-dup').removeAttribute('disabled')); await ui.click('.sf-add-dup'); await ui.waitForTimeout(300);
-  ok((await added()).length === 1 && (await els()).length === fileNow + 1, 'even a Duplicate button forced on does nothing for a file element (the model refuses it)');
+  ok(fe && !fe.added && !(await acts()).dup && !(await acts()).rm, 'an element of the file can be selected: Duplicate and Remove are both on for it (Native N2 / N4)', fe && fe.name);
+  await ui.keyboard.press('Control+d'); await ui.waitForTimeout(500);
+  ok((await added()).length === 2 && (await els()).length === fileNow + 2 && (await selId()) !== fe.id && /^Duplicated “.+” as “.+” \(preview only: not saved\)\./.test(await status()), 'Ctrl+D on an element of the file copies it (Native N4): one more element, the copy selected, the status line says what was done', await status());
+  await ui.keyboard.press('Delete'); await ui.waitForTimeout(400);
+  ok((await added()).length === 1 && (await els()).length === fileNow + 1 && (await els()).filter((e) => !e.added).map((e) => e.outer).join('\n') === fileOuter0, 'Delete removes the copy and nothing else: the file\'s elements are as at the start and the added one is still there');
+  await ui.mouse.click(...(await at(450, 300))); await ui.waitForTimeout(400); await ui.click('.sf-add-dup'); await ui.waitForTimeout(500);
+  ok((await added()).length === 2 && (await selId()) !== fe.id, 'the Duplicate button does the same for a file element');
+  await ui.keyboard.press('Delete'); await ui.waitForTimeout(400); await ui.mouse.click(...(await at(450, 300))); await ui.waitForTimeout(400);
+  ok((await added()).length === 1 && (await selId()) === fe.id, 'the copy is removed again and the file element is selected once more');
   await ui.keyboard.press('Delete'); await ui.waitForTimeout(400); goneId = fe.id;
   ok((await els()).filter((e) => !e.added).length === fileNow - 1 && (await selId()) === null && /^Removed “.+” from the preview \(the file is not changed; nothing is saved\)\.$/.test(await status()) && (await added()).length === 1, 'Delete on an element of the file removes it from the preview (nothing selected, the added element untouched, the status line says the file is not changed)', await status());
   kk = await keys(); ok(kk.includes('Delete:handled') && kk.includes('Cd:handled'), 'both keys were still taken from the browser (the person meant the element)', kk);

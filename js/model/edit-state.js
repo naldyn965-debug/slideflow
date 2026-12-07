@@ -71,6 +71,13 @@
 // MANUAL LAYERS (after N3). placeElement(scene, id, target, side) puts an element right above / below one of its SIBLINGS (a drop on the Layers panel): the same ONE record per level as reorderElement, nothing else changes,
 // and the refusals are planMove's plus the drop's own (js/model/native-layers.js: planDrop). layerTree(scene) is what the panel lists (every element still there, topmost first, groups with their children). Both only read the scene.
 //
+// NATIVE DUPLICATION (Native N4). duplicateNative(scene, id) copies an ORIGINAL element (a shape, text box, picture, picture-filled freeform, connector, or a whole group; the wrapper group when the element is the only child of one) as ONE record of the
+// elements made in the preview, `added`, of kind 'clone': { id, part, xmlId, kind, name, xml (the copied subtree, serialised), ids (every new shape id, the unit first), rels ([{ rid, from, kind, target, external }]: a fresh relationship id for every relationship
+// the copy uses, the same part behind it), from }. js/model/native-duplicate.js decides what is copied and what is refused and makes the copy; js/model/textbox.js turns the record into a detached element every time the scene is built
+// (buildScene adds the record's relationships to a COPY of the slide's relationships), so the copy is an ordinary element that is selected, moved, resized, styled, edited, ordered, aligned and deleted like the original. The copy lands on top, offset by 4% of
+// the slide's shorter side (the other way when that would leave the slide), at the frame the original has NOW (its committed move and resize applied); the committed text and style edits of every copied element, the order of the children inside a copied group and the
+// moves / resizes of the children of a copied group are copied with new ids; deleted elements are left out. The original, the file, the parsed documents and the scene are not touched. Removing a copy (removeAdded) removes everything kept for the shapes inside it.
+//
 // Why the local move is exact: an element's world matrix is W = M * Lm, with M = parent child space -> slide and Lm = the element's own box transform (translate to its centre, rotate,
 // flip). Moving the box by l in the parent space gives W' = T(L * l) * W where L is the linear part of M (M's translation drops out). So the slide move d is reached by l = L^-1 * d: the
 // group's rotation, flips and (non-uniform) scale are undone exactly, and the element's OWN rotation and flips never enter (they act about its centre, which only translates).
@@ -78,10 +85,11 @@
 // A parent whose scale is zero (a collapsed group) has no inverse: such a move is refused ('singular') and the element stays where the file has it.
 import { localMatrix, mul } from './scene.js';
 import { MIN_PT, FLAT_PT, MAX_TIMES, SAME_PT } from './resize-limits.js';
-import { paraRtl, isBlankText, defaultFrame, shapeFrame, ADDED_KINDS, ICON_KIND, KIND_LABEL } from './textbox.js';
+import { paraRtl, isBlankText, defaultFrame, shapeFrame, ADDED_KINDS, ICON_KIND, CLONE_KIND, KIND_LABEL } from './textbox.js';
 import { validateIcon, iconFrame } from './icons.js';
 import { planDelete, referenceReport } from './native-delete.js';
 import { planMove, planDrop, layerTree, arrangeInfo, arrangeUnit, moveReport, stackZ, resolveOrder } from './native-layers.js';
+import { planDuplicate, buildClone, usedShapeIds } from './native-duplicate.js';
 
 const E = 12700;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -111,7 +119,7 @@ export function toLocalDelta(e, dxPt, dyPt) {
 const copy = (r) => ({ ...r, slideDelta: { ...r.slideDelta }, localDelta: { ...r.localDelta }, origin: { ...r.origin }, position: { ...r.position } });
 const copyRz = (r) => ({ ...r, slideFrame: { ...r.slideFrame }, scale: { ...r.scale }, origin: { ...r.origin }, extent: { ...r.extent }, localShift: { ...r.localShift }, position: { ...r.position } });
 const EPS = 1e-6; // points: float noise of a size that went through the pointer and back
-const copyAdded = (r) => ({ ...r, ...(r.paras ? { paras: r.paras.map((p) => ({ ...p })) } : {}), ...(r.vb ? { vb: [...r.vb] } : {}) });
+const copyAdded = (r) => ({ ...r, ...(r.paras ? { paras: r.paras.map((p) => ({ ...p })) } : {}), ...(r.vb ? { vb: [...r.vb] } : {}), ...(r.ids ? { ids: [...r.ids] } : {}), ...(r.rels ? { rels: r.rels.map((x) => ({ ...x })) } : {}) });
 const copyTx = (r) => ({ ...r, paras: r.paras.map((p) => ({ ...p, runs: p.runs.map((x) => ({ ...x })), ...(p.fill ? { fill: { ...p.fill } } : {}) })) });
 /** The text of an element with a text record applied: new paragraph / run objects, `e.text` itself is never written. Without a record it IS `e.text`. */
 function textWithRecord(e, rec) {
@@ -244,7 +252,7 @@ export function createEditState() {
     if (!scene || !scene.byId || !scene.part || !(scene.width > 0) || !(scene.height > 0)) return { ok: false, reason: 'no-slide' };
     const used = [...scene.byId.keys()].map((k) => Number(String(k).split('#').pop())).filter(Number.isFinite); // (every element the scene walked, those made earlier included)
     const mine = [...added.values()].filter((r) => r.part === scene.part);
-    const xmlId = Math.max(1, ...used, ...mine.map((r) => Number(r.xmlId))) + 1;
+    const xmlId = Math.max(1, ...used, ...mine.map((r) => Number(r.xmlId)), ...mine.flatMap((r) => r.ids || [])) + 1; // (a copy of an original element holds several shapes: Native N4)
     const rec = { id: `${scene.part}#${xmlId}`, part: scene.part, xmlId, kind, ...extra(xmlId), ...frameOf(mine.length) };
     added.set(rec.id, rec); version++;
     return { ok: true, id: rec.id, box: copyAdded(rec) };
@@ -480,6 +488,7 @@ export function createEditState() {
      */
     duplicateAdded(scene, id) {
       const r = added.get(id); if (!r) return { ok: false, reason: 'not-added' };
+      if (r.kind === CLONE_KIND) return this.duplicateNative(scene, id); // (Native N4: a copy of an original element is copied like an original element)
       if (!scene || !scene.part || !(scene.width > 0) || !(scene.height > 0)) return { ok: false, reason: 'no-slide' };
       if (scene.part !== r.part) return { ok: false, reason: 'wrong-slide' };
       if (r.kind === 'textbox' && isBlankText(r.paras.map((p) => p.text))) return { ok: false, reason: 'empty-text-box' };
@@ -492,6 +501,61 @@ export function createEditState() {
       if (!m.ok) return m;
       const st = styles.get(id); if (st) styles.set(m.id, { ...copySt(st), id: m.id });
       return { ok: true, id: m.id, box: m.box, from: id, offset: { dx, dy } };
+    },
+    /**
+     * Native N4: duplicate ANY element of the slide of `scene`: an element made in the preview (duplicateAdded, as before) or an ORIGINAL element of the file / a copy of one (duplicateNative). Reads and writes nothing else.
+     */
+    duplicateElement(scene, id) { return added.has(id) ? this.duplicateAdded(scene, id) : this.duplicateNative(scene, id); },
+    /**
+     * Native N4: copy an ORIGINAL element (see the NATIVE DUPLICATION paragraph of the header and js/model/native-duplicate.js). Returns { ok: true, id (the copy: the new record), box (a copy of the record), from, unit (the element that was copied: the wrapper
+     * group of a picture that sits alone in one), viaGroup (the unit is such a wrapper), selectId (the new id of the element the person had selected: the copied picture inside the copied wrapper; the copy itself for a group), map (old scene id -> new scene id for every copied element), offset: { dx, dy }
+     * (EMU), dropped: { connections }, count } or { ok: false, reason, detail? } with NOTHING changed: 'no-slide' and native-duplicate.js's reasons, plus 'clone-failed' (the XML of the copy could not be made safely).
+     */
+    duplicateNative(scene, id) {
+      if (!scene || !scene.byId || !scene.part || !(scene.width > 0) || !(scene.height > 0)) return { ok: false, reason: 'no-slide' };
+      const plan = planDuplicate(scene, id, { gone: goneOf(scene.part) }); if (!plan.ok) return plan;
+      const u = scene.byId.get(plan.unit); const leaf = u.kind !== 'group';
+      // the frame the unit has NOW (the file's, with its committed move and resize), in slide EMU
+      let f;
+      if (!plan.nested) { const xf = u.xfrm; const fr = leaf ? this.frame(u.id) : null; f = { x: fr ? fr.x : xf.x, y: fr ? fr.y : xf.y, w: fr && fr.w != null ? fr.w : xf.w, h: fr && fr.h != null ? fr.h : xf.h, rot: xf.rot || 0 }; }
+      else { // inside another group: the frame it is drawn with at the slide's own level
+        const W = u.world; const m = leaf ? moves.get(u.id) : null; const r = leaf ? resizes.get(u.id) : null;
+        const cx = W.cx + E * ((m ? m.slideDelta.dx : 0) + (r ? r.slideFrame.tx : 0)); const cy = W.cy + E * ((m ? m.slideDelta.dy : 0) + (r ? r.slideFrame.ty : 0));
+        const w = r ? r.slideFrame.w * E : W.w; const h = r ? r.slideFrame.h * E : W.h;
+        f = { x: cx - w / 2, y: cy - h / 2, w, h, rot: W.rot, flipH: W.flipX, flipV: false, attrs: true };
+      }
+      // offset: 4% of the shorter side down and right, up and left instead when the frame (its rotated bounds) would leave the slide
+      const t = (f.rot * Math.PI) / 180; const bw = Math.abs(f.w * Math.cos(t)) + Math.abs(f.h * Math.sin(t)); const bh = Math.abs(f.w * Math.sin(t)) + Math.abs(f.h * Math.cos(t));
+      const d = Math.max(1, Math.round(Math.min(scene.width, scene.height) * 0.04));
+      const dx = f.x + f.w / 2 + bw / 2 + d <= scene.width ? d : -d; const dy = f.y + f.h / 2 + bh / 2 + d <= scene.height ? d : -d;
+      f = { ...f, x: f.x + dx, y: f.y + dy };
+      // a shape id above every id of the slide (the file's, the elements made in the preview, the shapes inside earlier copies) and relationship ids above every id the slide's relationships and the earlier copies use
+      const used = usedShapeIds(scene);
+      const mine = [...added.values()].filter((r) => r.part === scene.part);
+      for (const r of mine) { used.add(Number(r.xmlId)); for (const n of r.ids || []) used.add(n); }
+      const firstId = Math.max(1, ...used) + 1;
+      const taken = new Set(scene.rels && scene.rels.keys ? scene.rels.keys() : []); for (const r of mine) for (const x of r.rels || []) taken.add(x.rid);
+      let top = 0; for (const k of taken) { const m = /^rId(\d+)$/.exec(k); if (m) top = Math.max(top, Number(m[1])); }
+      const label = u.kind === 'group' ? 'Group' : u.kind === 'image' ? 'Picture' : u.kind === 'line' ? 'Connector' : 'Shape';
+      const name = `${String(u.name || '').replace(/\s*\d+$/, '').trim() || label} ${firstId - 1}`;
+      let built; try { built = buildClone(scene, plan, { firstId, newRid: () => `rId${++top}`, frame: f, name }); } catch (err) { return { ok: false, reason: 'clone-failed' }; }
+      const rec = { id: `${scene.part}#${built.ids[0]}`, part: scene.part, xmlId: built.ids[0], kind: CLONE_KIND, name, xml: built.xml, ids: built.ids, rels: built.rels, from: id };
+      if (added.has(rec.id) || !built.rels.every((x) => !taken.has(x.rid))) return { ok: false, reason: 'clone-failed' };
+      added.set(rec.id, rec); // nothing above changed anything: from here on the copy is committed
+      for (const [old, nid] of built.map) { // what was edited in the preview travels with the shapes (the unit's own move and resize are in its frame already)
+        const tx = texts.get(old); if (tx) texts.set(nid, { ...copyTx(tx), id: nid });
+        const st = styles.get(old); if (st) styles.set(nid, { ...copySt(st), id: nid });
+        if (old === u.id) continue;
+        const mv = moves.get(old); if (mv) moves.set(nid, { ...copy(mv), id: nid, parentId: built.map.get(mv.parentId) || mv.parentId });
+        const rz = resizes.get(old); if (rz) resizes.set(nid, { ...copyRz(rz), id: nid, parentId: built.map.get(rz.parentId) || rz.parentId });
+      }
+      for (const sr of [...stacks.values()]) { // the order of the children inside a copied group
+        if (sr.part !== scene.part || sr.parentId == null || !built.map.has(sr.parentId)) continue;
+        const to = (list) => list.filter((k) => built.map.has(k)).map((k) => built.map.get(k));
+        keepStack(scene.part, scene.index, built.map.get(sr.parentId), to(sr.orig), to(sr.order));
+      }
+      version++;
+      return { ok: true, id: rec.id, box: copyAdded(rec), from: id, unit: plan.unit, viaGroup: plan.viaGroup, selectId: built.map.get(id) || rec.id, map: Object.fromEntries(built.map), offset: { dx, dy }, dropped: { ...built.dropped }, count: built.ids.length };
     },
     /** A text box made in the preview (not a shape): the ones with text of their own. */
     /** What typing into an EMPTY new text box looks like: the default run of its first paragraph with the style record applied ({ hex, font, rtl, sz, b, i }), or null. */
@@ -609,6 +673,11 @@ export function createEditState() {
     /** Delete a box with everything kept for it (its move, resize and style too). */
     removeAdded(id) {
       const rec = added.get(id); if (!rec || !added.delete(id)) return false; moves.delete(id); resizes.delete(id); texts.delete(id); styles.delete(id);
+      if (rec.kind === CLONE_KIND) { // Native N4: everything kept for the shapes INSIDE a copy goes with it (their edits, deletions and the orders of the groups inside it)
+        const inner = new Set((rec.ids || []).map((n) => `${rec.part}#${n}`));
+        for (const k of inner) { moves.delete(k); resizes.delete(k); texts.delete(k); styles.delete(k); deleted.delete(k); }
+        for (const r of [...stacks.values()]) if (r.part === rec.part && r.parentId != null && inner.has(r.parentId)) keepStack(r.part, r.slideIndex, r.parentId, r.orig, r.orig); // (its order becomes the file's order: the record goes, through the one place that writes them)
+      }
       const sr = stacks.get(sk(rec.part, null)); // Native N3: it leaves the slide's record too, so an element made later with the same id goes on top, not into the place this one had
       if (sr) keepStack(rec.part, sr.slideIndex, null, sr.orig, sr.order.filter((k) => k !== id));
       version++; return true;
@@ -624,6 +693,8 @@ export function createEditState() {
       if (added.has(id)) return { ok: false, reason: 'added' };
       const gone = new Set([...deleted.values()].filter((r) => r.part === scene.part).map((r) => r.id));
       const plan = planDelete(scene, id, gone); if (!plan.ok) return plan;
+      const roots = plan.ids.filter((x) => added.has(x.id)); // Native N4: the last shape inside a copy was deleted: the copy is empty and goes (a copy is an element made in the preview: removeAdded)
+      if (roots.length) { for (const x of roots) this.removeAdded(x.id); return { ok: true, id, ids: plan.ids.map((x) => x.id), records: [], removedCopy: true }; }
       const made = [];
       for (const x of plan.ids) {
         if (deleted.has(x.id)) continue;

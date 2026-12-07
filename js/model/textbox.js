@@ -27,6 +27,8 @@ export const SHAPE_KINDS = ['rect', 'roundRect', 'ellipse', 'line', 'arrow'];
 export const ADDED_KINDS = ['textbox', ...SHAPE_KINDS];
 /** Phase 3.2.7-C: an icon of the Element Library is one more kind of new element, made by addIcon() (its record also holds the icon's path), not by addElement(kind). */
 export const ICON_KIND = 'icon';
+/** Native N4: a copy of an ORIGINAL element (or of a copy) is one more kind of record: it holds the copied XML itself (see js/model/native-duplicate.js), so it is not made by addElement() or addIcon() but by edit-state's duplicateNative(). */
+export const CLONE_KIND = 'clone';
 export const KIND_LABEL = { textbox: 'TextBox', rect: 'Rectangle', roundRect: 'Rounded Rectangle', ellipse: 'Oval', line: 'Straight Connector', arrow: 'Straight Arrow Connector', icon: 'Icon' };
 export const isLineKind = (k) => k === 'line' || k === 'arrow';
 /** The frame of a new shape in EMU: a closed shape is 25% of the slide wide and 20% high, centred; a line or an arrow is 30% of the slide wide and flat (no height), at mid height. Each further element on the slide is offset a little down and right. */
@@ -93,8 +95,14 @@ export function iconElement(doc, rec) {
   pr.append(xf, cg, scheme(doc, 'accent1'), ln); sp.append(nv, pr);
   return sp;
 }
-/** The detached element of any record (text box, shape or icon). */
-export const addedElement = (doc, rec) => (rec.kind === ICON_KIND ? iconElement(doc, rec) : rec.kind && rec.kind !== 'textbox' ? shapeElement(doc, rec) : textBoxElement(doc, rec));
+/** Native N4: a detached element of `doc` made from a copy record ({ xml }): the copied subtree, parsed again every time (so no scene ever shares a node with another one or with the file). Throws when the XML cannot be read. */
+export function cloneElement(doc, rec) {
+  const parsed = new DOMParser().parseFromString(String(rec.xml), 'application/xml');
+  if (parsed.getElementsByTagName('parsererror').length || !parsed.documentElement) throw new Error('the copy of an element is not valid XML');
+  return doc.importNode(parsed.documentElement, true);
+}
+/** The detached element of any record (text box, shape, icon or copy of an original element). */
+export const addedElement = (doc, rec) => (rec.kind === CLONE_KIND ? cloneElement(doc, rec) : rec.kind === ICON_KIND ? iconElement(doc, rec) : rec.kind && rec.kind !== 'textbox' ? shapeElement(doc, rec) : textBoxElement(doc, rec));
 
 /** A detached <p:spTree> holding the boxes of `recs`, for the scene walker (never attached to a document). */
 export function textBoxTree(doc, recs) { const tree = mk(doc, 'p:spTree', {}, NS_P); for (const r of recs) tree.append(addedElement(doc, r)); return tree; }

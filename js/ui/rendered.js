@@ -7,7 +7,8 @@ import { buildScene } from '../model/scene.js';
 import { renderSlide } from '../render/render.js';
 import { attachSelection } from '../render/selection.js';
 import { editStateOf } from '../model/edit-state.js';
-import { isBlankText } from '../model/textbox.js';
+import { isBlankText, CLONE_KIND } from '../model/textbox.js';
+import { dupReasonText } from '../model/native-duplicate.js';
 import { loadStyles } from '../render/fonts.js';
 import { styleBar } from './style-bar.js';
 import { elementLibrary } from './element-library.js';
@@ -44,11 +45,11 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const layers = layersPanel({ onSelect: (id) => selectLayer(id), onOrder: (id, op) => reorderLayer(id, op), onMove: (id, to) => reorderLayer(id, to), onInvalid: (id, why) => layerRefused(id, why) }); // Phase 3.2.7-E: the layers panel (the elements made in the preview, top layer first) and the arrange buttons; the order itself is the edit-state's
   const align = alignPanel({ onAlign: (mode) => alignSelected(mode), onDistribute: (axis) => distributeSlide(axis), onSnap: (on) => setSnap(on) }); // Phase 3.2.7-F: align the selected element made in the preview to the slide, distribute the elements made on it, the Snap switch; the move itself is the selection controller's
   const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); layers.setEnabled(!off); align.setEnabled(!off); if (off) { removeBtn.disabled = true; dupBtn.disabled = true; } };
-  const setActs = (id) => { removeBtn.disabled = !id; dupBtn.disabled = !(id && edits.isAdded(id)); }; // Remove works on any selected element (Native N2: also the file's own, in the preview only); Duplicate on the elements made in the preview only
+  const setActs = (id) => { removeBtn.disabled = !id; dupBtn.disabled = !id; }; // Remove and Duplicate work on any selected element (Native N2 / N4: also the file's own, in the preview only; syncLayers also enables Duplicate for a group chosen on the Layers panel)
   const bar = styleBar({ edits }); // Phase 3.2.6-D: the style controls of the selected element (they call the controller's style(); the slide's notes are refreshed after every change)
   const el = h('div', { class: 'preview rendered', 'data-rendered': 'true' },
     film,
-    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies an element you added. Remove (Delete) deletes any selected element, also one of the file (in this preview only: the file is not changed). Nothing is saved.')), bar.el, note, selNote, layers.el, align.el),
+    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies the selected element, one of the file too (a picture in a wrapper group is copied with its wrapper). Remove (Delete) deletes any selected element, also one of the file (in this preview only: the file is not changed). Nothing is saved.')), bar.el, note, selNote, layers.el, align.el),
     details);
 
   /** What a scene was built from besides the file (Native N2): the elements made on the slide and the ids of its original elements deleted in the preview. A scene whose signature is not this one is built again. */
@@ -166,15 +167,25 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     picked = { slide: i, id: r.id }; autoEdit = null;
     draw(i); // the scene is built again with the new icon in it
   }
-  /** Phase 3.2.7-D: duplicate the selected element when it is one the preview added (a text box, a shape or an icon): the copy is made by edit-state, drawn at once and selected; the original stays as it is. */
+  /**
+   * Phase 3.2.7-D / Native N4: duplicate the selected element, one the preview added or an ORIGINAL element of the file (a picture that sits alone in a wrapper group is copied with its wrapper; a group chosen on the Layers panel is copied as a
+   * whole): the copy is made by edit-state (duplicateElement), drawn at once and selected; the original, the file and the scene stay as they are. A refusal changes nothing and the status line says why.
+   */
   function duplicateSelected() {
-    const id = sel && sel.id; const scene = scenes.get(index);
+    const scene = scenes.get(index);
+    const id = (sel && sel.id) || (layerPick && layerPick.slide === index ? layerPick.id : null);
     if (!id || !visible || !handle || !scene || addBtns[0].disabled) return;
-    if (!edits.isAdded(id)) return refuse('The elements of the file cannot be duplicated (only elements added in the preview can)');
-    const name = scene.byId.get(id)?.name; sel.endEdit('api');
-    const r = edits.duplicateAdded(scene, id);
-    if (!r.ok) return refuse(r.reason === 'empty-text-box' ? 'An empty text box cannot be duplicated' : 'This element could not be duplicated');
-    picked = { slide: index, id: r.id }; autoEdit = null; pendingNote = `Duplicated ${name ? `“${name}”` : 'the element'} as “${r.box.name}” (preview only: not saved).`;
+    const e = scene.byId.get(id); const name = e?.name; sel?.endEdit('api');
+    const r = edits.duplicateElement(scene, id);
+    if (!r.ok) {
+      const why = r.reason === 'empty-text-box' ? 'An empty text box cannot be duplicated' : `This element cannot be duplicated: ${dupReasonText(r.reason, r.detail)}`;
+      if (sel && sel.id) return refuse(why); selNote.textContent = `${why}.`; return;
+    }
+    const container = !!e && (e.kind === 'group' || e.kind === 'alt'); // (a group cannot be selected on the slide: the copy of a group stays chosen on the Layers panel)
+    if (container) { picked = null; layerPick = { slide: index, id: r.id }; } else { picked = { slide: index, id: r.selectId || r.id }; layerPick = null; }
+    autoEdit = null;
+    const cut = r.dropped && r.dropped.connections ? ` ${plural(r.dropped.connections, 'connection')} to elements outside the copy ${r.dropped.connections === 1 ? 'was' : 'were'} not kept.` : '';
+    pendingNote = `Duplicated ${name ? `“${name}”` : 'the element'} as “${r.box.name}”${r.unit && r.unit !== id && r.from === id && r.box.kind === CLONE_KIND ? ' (with its group)' : ''} (preview only: not saved).${cut}`;
     draw(index); // the scene is built again with the copy in it; the copy is selected
   }
   /** A refused Duplicate / Remove: nothing changes, the status line says why. */
@@ -198,7 +209,8 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const unit = cur && scene ? edits.arrangeUnit(scene, cur) : cur; const uinfo = unit && unit !== cur && info && info.ok ? edits.layerInfo(scene, unit) : info; // (an element that is the only child of a group is arranged through the group: the buttons follow the group)
     let shown = null; if (cur && !rows.some((r) => r.id === cur)) for (let e = scene && scene.byId.get(cur); e && e.parentId != null;) { e = scene.byId.get(e.parentId); if (e && rows.some((r) => r.id === e.id)) { shown = e.id; break; } } // (not a row of its own: shown on the nearest row above it)
     const why = (r) => (r.hidden ? ' · hidden' : r.why === 'unplaced' ? ' · no position' : r.why === 'not-drawn' ? ' · not drawn' : '');
-    const item = (r) => { const m = r.added ? edits.getAdded(r.id) : null; return { id: r.id, name: m ? m.name : r.kind === 'alt' ? 'Alternate content' : r.name || KIND[r.kind] || r.kind, kind: m ? m.kind : r.kind, hint: m ? hint(m) : `${KIND[r.kind] || r.kind}${why(r)}`, parentId: r.parentId, depth: r.depth, container: r.container, movable: r.movable, why: r.why, unit: r.parentId != null && scene ? edits.arrangeUnit(scene, r.id) : r.id }; }; // (unit: what a drag of this row really moves, the same element the four buttons move: a picture alone in a wrapper moves its wrapper)
+    const item = (r) => { const m = r.added ? edits.getAdded(r.id) : null; return { id: r.id, name: m ? m.name : r.kind === 'alt' ? 'Alternate content' : r.name || KIND[r.kind] || r.kind, kind: m && m.kind !== CLONE_KIND ? m.kind : r.kind, hint: m && m.kind !== CLONE_KIND ? hint(m) : `${KIND[r.kind] || r.kind}${why(r)}`, parentId: r.parentId, depth: r.depth, container: r.container, movable: r.movable, why: r.why, unit: r.parentId != null && scene ? edits.arrangeUnit(scene, r.id) : r.id }; }; // (unit: what a drag of this row really moves, the same element the four buttons move: a picture alone in a wrapper moves its wrapper)
+    dupBtn.disabled = !cur || addBtns[0].disabled; // Native N4: Duplicate is on for any selected element and for a group chosen on the panel
     layers.sync({ items: rows.slice().reverse().map(item), selected: cur, shown, arrange: { show: !!sel && sel.selectableCount > 0, forward: !!(uinfo && uinfo.ok && uinfo.canForward), backward: !!(uinfo && uinfo.ok && uinfo.canBackward) } });
     layersFor = i;
   }
@@ -329,6 +341,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     sel.endEdit('api'); // a text edit in progress keeps its draft first (the deletion then drops it with the other records of the element)
     const r = edits.deleteNative(scene, id);
     if (!r.ok) return refuse('This element could not be removed');
+    if (r.removedCopy) { picked = null; autoEdit = null; pendingNote = `Removed ${name ? `“${name}” ` : 'the element '}and the copy it was the last shape of.`; draw(index); return; } // Native N4: it was the last shape inside a copy, which went with it
     const emptied = r.records.filter((x) => x.role === 'emptied').length;
     const loose = new Set(edits.deletionReport(scene).connectors.filter((c) => r.ids.includes(c.target)).map((c) => c.connector)).size; // connectors of the file that were attached to what was deleted
     picked = null; autoEdit = null;
