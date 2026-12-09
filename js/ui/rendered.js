@@ -41,15 +41,18 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const addBtns = ADD.map(([kind, label]) => h('button', { type: 'button', class: `btn ${kind === 'textbox' ? 'sf-add-tb' : 'sf-add-sh'}`, 'data-act': kind === 'textbox' ? 'add-textbox' : 'add-shape', 'data-shape': kind, disabled: true, onclick: () => addElement(kind) }, label));
   const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, title: 'Remove the selected element (Delete). An element of the file is only removed in this preview: the file is not changed.', 'aria-keyshortcuts': 'Delete Backspace', onclick: () => removeSelected() }, 'Remove');
   const dupBtn = h('button', { type: 'button', class: 'btn sf-add-dup', 'data-act': 'duplicate-added', disabled: true, title: 'Duplicate the selected element (Ctrl+D, or Cmd+D on a Mac)', 'aria-keyshortcuts': 'Control+D Meta+D', onclick: () => duplicateSelected() }, 'Duplicate'); // Phase 3.2.7-D
+  // Native N5: Undo / Redo of every change made in this preview (the edit-state's history: moves, resizes, text, style, add, duplicate, delete, order, align; the file's own elements and the added ones alike)
+  const undoBtn = h('button', { type: 'button', class: 'btn sf-hist-undo', 'data-act': 'undo', disabled: true, title: 'Nothing to undo', 'aria-keyshortcuts': 'Control+Z Meta+Z', onclick: () => stepHistory('undo') }, 'Undo');
+  const redoBtn = h('button', { type: 'button', class: 'btn sf-hist-redo', 'data-act': 'redo', disabled: true, title: 'Nothing to redo', 'aria-keyshortcuts': 'Control+Shift+Z Meta+Shift+Z Control+Y', onclick: () => stepHistory('redo') }, 'Redo');
   const lib = elementLibrary({ onInsert: (icon) => addIcon(icon) }); // Phase 3.2.7-C: the Element Library (a searchable panel of icons); its button sits in the row of the add buttons, its panel floats under that row
   const layers = layersPanel({ onSelect: (id) => selectLayer(id), onOrder: (id, op) => reorderLayer(id, op), onMove: (id, to) => reorderLayer(id, to), onInvalid: (id, why) => layerRefused(id, why) }); // Phase 3.2.7-E: the layers panel (the elements made in the preview, top layer first) and the arrange buttons; the order itself is the edit-state's
   const align = alignPanel({ onAlign: (mode) => alignSelected(mode), onDistribute: (axis) => distributeSlide(axis), onSnap: (on) => setSnap(on) }); // Phase 3.2.7-F: align the selected element made in the preview to the slide, distribute the elements made on it, the Snap switch; the move itself is the selection controller's
-  const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); layers.setEnabled(!off); align.setEnabled(!off); if (off) { removeBtn.disabled = true; dupBtn.disabled = true; } };
+  const addOff = (off) => { for (const b of addBtns) b.disabled = off; lib.setEnabled(!off); layers.setEnabled(!off); align.setEnabled(!off); if (off) { removeBtn.disabled = true; dupBtn.disabled = true; } syncHistory(); };
   const setActs = (id) => { removeBtn.disabled = !id; dupBtn.disabled = !id; }; // Remove and Duplicate work on any selected element (Native N2 / N4: also the file's own, in the preview only; syncLayers also enables Duplicate for a group chosen on the Layers panel)
   const bar = styleBar({ edits }); // Phase 3.2.6-D: the style controls of the selected element (they call the controller's style(); the slide's notes are refreshed after every change)
   const el = h('div', { class: 'preview rendered', 'data-rendered': 'true' },
     film,
-    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies the selected element, one of the file too (a picture in a wrapper group is copied with its wrapper). Remove (Delete) deletes any selected element, also one of the file (in this preview only: the file is not changed). Nothing is saved.')), bar.el, note, selNote, layers.el, align.el),
+    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, undoBtn, redoBtn, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Undo / Redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y) step back and forward through every change made in this preview. Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies the selected element, one of the file too (a picture in a wrapper group is copied with its wrapper). Remove (Delete) deletes any selected element, also one of the file (in this preview only: the file is not changed). Nothing is saved.')), bar.el, note, selNote, layers.el, align.el),
     details);
 
   /** What a scene was built from besides the file (Native N2): the elements made on the slide and the ids of its original elements deleted in the preview. A scene whose signature is not this one is built again. */
@@ -149,12 +152,73 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     }
   }
 
+  // ---- Native N5: Undo / Redo ----
+  /** What is selected now, in the form the history keeps it: an element selected on the slide, or a group chosen on the Layers panel (`layer`). */
+  const selNow = () => (sel && sel.id ? { id: sel.id } : layerPick && layerPick.slide === index ? { id: layerPick.id, layer: true } : null);
+  /** Run an operation of the page as ONE step of the history, with the slide and the selection it began with (`meta.selAfter` is completed by the caller once the operation knows what ends up selected). */
+  function step(label, fn, extra) { const meta = { slide: index, selBefore: selNow(), selAfter: null, ...(extra || {}) }; return { meta, result: edits.history.run(label, fn, { meta }) }; }
+  function syncHistory() {
+    const hs = edits.history; const off = addBtns[0].disabled;
+    undoBtn.disabled = off || !hs.canUndo; redoBtn.disabled = off || !hs.canRedo;
+    undoBtn.title = hs.canUndo ? `Undo: ${hs.undoLabel} (Ctrl+Z, or Cmd+Z on a Mac)` : 'Nothing to undo';
+    redoBtn.title = hs.canRedo ? `Redo: ${hs.redoLabel} (Ctrl+Shift+Z, Ctrl+Y, or Cmd+Shift+Z on a Mac)` : 'Nothing to redo';
+  }
+  const unsubHistory = edits.history.subscribe(syncHistory);
+  /**
+   * Undo or redo ONE step. A text edit in progress is kept as its own step first (so Undo takes the typing back); then the edit-state's history restores the content from before / after the step (the records only: the file, the parsed
+   * documents and the scene are never written), the slide of the step is shown (it may be another one) and drawn again from the restored records (the same road as Duplicate: the scene is built again when the elements changed, the controller
+   * is attached again from the moves, resizes, texts and styles), and what was selected before / after the step is selected again when it still can be.
+   */
+  function stepHistory(dir) {
+    const hs = edits.history;
+    if (!visible || !handle || addBtns[0].disabled || hs.busy) return;
+    sel?.endEdit('api');
+    const r = dir === 'undo' ? hs.undo() : hs.redo();
+    if (!r.ok) { selNote.textContent = dir === 'undo' ? 'Nothing to undo.' : 'Nothing to redo.'; return; }
+    const m = r.entry.meta || {}; const to = dir === 'undo' ? m.selBefore : m.selAfter;
+    const slide = Number.isInteger(m.slide) && parsed.slides[m.slide] ? m.slide : index;
+    autoEdit = null; picked = null; layerPick = null;
+    pendingNote = `${dir === 'undo' ? 'Undid' : 'Redid'} “${r.entry.label}” (preview only: not saved).`;
+    if (slide !== index) { if (onPick) onPick(slide); else { index = slide; mark(slide); draw(slide); } } else draw(slide);
+    if (to && to.id) { if (to.layer) layerPick = { slide, id: to.id }; else picked = { slide, id: to.id }; } // (set after draw began: it reads them only once the slide is built, and drops a group pick of another slide when it starts)
+  }
+  /** Which history key an event is: 'undo' (Ctrl/Cmd+Z), 'redo' (Ctrl/Cmd+Shift+Z, Ctrl+Y) or null. The letter is what the key types; only a layout without Latin letters (Arabic, ...) falls back to the key's place (QWERTZ swaps Y and Z). Cmd+Y is the browser's History on a Mac: not a redo. */
+  function historyKeyOf(e) {
+    if (e.ctrlKey === e.metaKey || e.altKey) return null;
+    const k = (e.key || '').toLowerCase(); const latin = /^[a-z]$/.test(k);
+    const z = latin ? k === 'z' : e.code === 'KeyZ'; const y = latin ? k === 'y' : e.code === 'KeyY';
+    if (z) return e.shiftKey ? 'redo' : 'undo';
+    if (y && e.ctrlKey && !e.shiftKey) return 'redo';
+    return null;
+  }
+  const TEXT_TYPES = /^(text|search|number|email|url|tel|password|date|datetime-local|month|time|week)$/;
+  /** A place where Ctrl+Z belongs to the browser's own text undo: a text area, editable text, or a text field (the style bar's size / font box only while it holds typing that is not committed yet: `data-dirty`). */
+  function nativeUndo(t) {
+    if (!(t instanceof Element)) return false;
+    if (t.closest('textarea, [contenteditable]:not([contenteditable="false"])')) return true;
+    const f = t.closest('input'); if (!f || !TEXT_TYPES.test((f.getAttribute('type') || 'text').toLowerCase())) return false;
+    return !f.closest('.sf-style-bar') || f.getAttribute('data-dirty') === 'true';
+  }
+  /** Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y. Listens in the capture phase (the Layers, Align and style panels keep their other keys to themselves). Never while text is being edited, while a pointer is down or an element is being dragged, in a text field, for a key already handled, or while the slide is being drawn. */
+  function onHistoryKey(e) {
+    if (e.defaultPrevented || e.isComposing || !visible || !handle || pressing || !sel || sel.editing != null || sel.dragging) return;
+    const which = historyKeyOf(e); if (!which) return;
+    const host = el.closest('dialog, .modal'); if (!host || !el.isConnected || el.hidden) return;
+    const t = e.target;
+    if (t instanceof Element) { if (t !== document.body && !host.contains(t)) return; if (nativeUndo(t)) return; }
+    e.preventDefault(); e.stopPropagation(); // (the browser's own undo, and the dialog)
+    if (!e.repeat && !addBtns[0].disabled) stepHistory(which);
+  }
+  document.addEventListener('keydown', onHistoryKey, true);
+
   /** Phase 3.2.7-A/B: make a new text box (its text is edited at once) or shape ('rect', 'roundRect', 'ellipse', 'line', 'arrow') on the drawn slide and select it. */
   function addElement(kind) {
     const i = index; const scene = scenes.get(i);
     if (!visible || !handle || !scene || addBtns[0].disabled) return;
     sel?.endEdit('api'); // a box being edited keeps its draft
-    const r = edits.addElement(scene, kind); if (!r.ok) return;
+    const label = `Add ${(ADD.find(([k]) => k === kind) || [0, 'element'])[1].replace(/^Add /, '').toLowerCase()}`;
+    const st = step(label, () => edits.addElement(scene, kind)); const r = st.result; if (!r.ok) return;
+    st.meta.selAfter = { id: r.id };
     picked = { slide: i, id: r.id }; autoEdit = kind === 'textbox' ? r.id : null;
     draw(i); // the scene is built again with the new box in it
   }
@@ -163,7 +227,8 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const i = index; const scene = scenes.get(i);
     if (!visible || !handle || !scene || addBtns[0].disabled) return;
     sel?.endEdit('api'); // a box being edited keeps its draft
-    const r = edits.addIcon(scene, icon); if (!r.ok) return;
+    const st = step('Add icon', () => edits.addIcon(scene, icon)); const r = st.result; if (!r.ok) return;
+    st.meta.selAfter = { id: r.id };
     picked = { slide: i, id: r.id }; autoEdit = null;
     draw(i); // the scene is built again with the new icon in it
   }
@@ -176,12 +241,13 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const id = (sel && sel.id) || (layerPick && layerPick.slide === index ? layerPick.id : null);
     if (!id || !visible || !handle || !scene || addBtns[0].disabled) return;
     const e = scene.byId.get(id); const name = e?.name; sel?.endEdit('api');
-    const r = edits.duplicateElement(scene, id);
+    const st = step('Duplicate', () => edits.duplicateElement(scene, id)); const r = st.result;
     if (!r.ok) {
       const why = r.reason === 'empty-text-box' ? 'An empty text box cannot be duplicated' : `This element cannot be duplicated: ${dupReasonText(r.reason, r.detail)}`;
       if (sel && sel.id) return refuse(why); selNote.textContent = `${why}.`; return;
     }
     const container = !!e && (e.kind === 'group' || e.kind === 'alt'); // (a group cannot be selected on the slide: the copy of a group stays chosen on the Layers panel)
+    st.meta.selAfter = container ? { id: r.id, layer: true } : { id: r.selectId || r.id };
     if (container) { picked = null; layerPick = { slide: index, id: r.id }; } else { picked = { slide: index, id: r.selectId || r.id }; layerPick = null; }
     autoEdit = null;
     const cut = r.dropped && r.dropped.connections ? ` ${plural(r.dropped.connections, 'connection')} to elements outside the copy ${r.dropped.connections === 1 ? 'was' : 'were'} not kept.` : '';
@@ -247,7 +313,8 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const note = (text) => { if (sel.id) refuse(text); else selNote.textContent = `${text}.`; };
     const target = word || drop ? edits.arrangeUnit(scene, id) : id; // (an element that is the only child of a group is arranged through the group, which moves with it: for the buttons and for a drop on the panel alike)
     sel.endEdit('api'); // a text box being edited keeps its draft first
-    const r = word ? edits.reorderElement(scene, target, to) : drop ? edits.placeElement(scene, target, to.target, to.side) : edits.reorderAdded(id, to);
+    const label = word ? ({ front: 'Bring to front', back: 'Send to back', forward: 'Bring forward', backward: 'Send backward' }[to] || 'Change layer order') : drop ? 'Move layer' : 'Change layer order';
+    const st = step(label, () => (word ? edits.reorderElement(scene, target, to) : drop ? edits.placeElement(scene, target, to.target, to.side) : edits.reorderAdded(id, to)), { selAfter: unit ? { id, layer: true } : { id } }); const r = st.result;
     if (!r.ok) {
       if (!unit && sel.id !== id) sel.select(id);
       const why = { unsupported: `${q} is inside alternate content, so its order cannot be changed here`, 'other-level': `${q} can only be moved among the layers on its own level (it cannot leave its group or enter another one)`, 'unknown-target': 'The layers changed while you were dragging, so nothing was moved', 'target-deleted': 'The layers changed while you were dragging, so nothing was moved', 'stale-scene': 'The layers changed while you were dragging, so nothing was moved', hidden: `${q} is hidden, so its order cannot be changed here` }[r.reason] || 'This element could not be moved in the stacking order';
@@ -332,14 +399,14 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     const scene = scenes.get(index); const name = scene?.byId.get(id)?.name;
     if (edits.isAdded(id)) {
       sel.endEdit('api');
-      if (!edits.removeAdded(id)) return;
+      if (!step('Delete', () => edits.removeAdded(id)).result) return;
       picked = null; autoEdit = null; pendingNote = `Removed ${name ? `“${name}”` : 'the element'}.`;
       draw(index);
       return;
     }
     if (!scene || !visible || !handle || addBtns[0].disabled) return;
     sel.endEdit('api'); // a text edit in progress keeps its draft first (the deletion then drops it with the other records of the element)
-    const r = edits.deleteNative(scene, id);
+    const r = step('Delete', () => edits.deleteNative(scene, id)).result;
     if (!r.ok) return refuse('This element could not be removed');
     if (r.removedCopy) { picked = null; autoEdit = null; pendingNote = `Removed ${name ? `“${name}” ` : 'the element '}and the copy it was the last shape of.`; draw(index); return; } // Native N4: it was the last shape inside a copy, which went with it
     const emptied = r.records.filter((x) => x.role === 'emptied').length;
@@ -359,7 +426,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   /** A new text box's text edit ended (slide i): an empty box is removed, a box whose text changed is drawn again from its record. Runs after the press that ended the edit is over (that press may select another element). */
   function afterBox(i, m) {
     const run = () => {
-      if (m.empty && !edits.removeAdded(m.id)) return; // (already removed by an earlier call: nothing more to do)
+      if (m.empty && !edits.history.run('Remove empty text box', () => edits.removeAdded(m.id), { annul: true, meta: { slide: i, selBefore: { id: m.id }, selAfter: null } })) return; // (already removed by an earlier call: nothing more to do; Native N5: the add and this clean-up cancel in the history, they are not two steps)
       if (m.empty) { if (picked && picked.id === m.id) picked = null; if (autoEdit === m.id) autoEdit = null; if (visible && index === i) pendingNote = 'Empty text box removed.'; }
       if (visible && index === i && scenes.get(i)?.addedSig !== sigOf(parsed.slides[i].part)) draw(i);
       else if (pendingNote && visible && index === i) { selNote.textContent = pendingNote; pendingNote = null; }
@@ -373,6 +440,6 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
     goto(i) { index = i; mark(i); if (visible) draw(i); },
     show() { visible = true; el.hidden = false; if (index < 0) index = current(); mark(index); draw(index); },
     hide() { sel?.endEdit('hide'); lib.close(false); visible = false; token++; },
-    dispose() { token++; afterPress.length = 0; document.removeEventListener('keydown', onKey); el.removeEventListener('pointerdown', onDown, true); document.removeEventListener('pointerup', onUp, true); document.removeEventListener('pointercancel', onUp, true); ro?.disconnect(); bar.dispose(); lib.dispose(); layers.dispose(); align.dispose(); sel?.dispose(); sel = null; handle?.dispose(); handle = null; scenes.clear(); edits.clear(); },
+    dispose() { token++; afterPress.length = 0; unsubHistory(); document.removeEventListener('keydown', onHistoryKey, true); document.removeEventListener('keydown', onKey); el.removeEventListener('pointerdown', onDown, true); document.removeEventListener('pointerup', onUp, true); document.removeEventListener('pointercancel', onUp, true); ro?.disconnect(); bar.dispose(); lib.dispose(); layers.dispose(); align.dispose(); sel?.dispose(); sel = null; handle?.dispose(); handle = null; scenes.clear(); edits.clear(); },
   };
 }

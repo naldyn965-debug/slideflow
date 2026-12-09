@@ -56,7 +56,7 @@
 // or 'emptied' (a group or wrapper whose last drawn child was deleted: it goes too, as in PowerPoint); cause = the id the person deleted. js/model/native-delete.js decides what one deletion covers and reports what the file still says
 // about the deleted elements (connector ends, animation targets, relationship ids): deletionReport(scene). Everything kept for a deleted element (move, resize, text edit, style edit) is dropped with it, exactly as removeAdded does for an
 // element made in the preview, and no later move / resize / text / style commit is accepted for it (reason 'deleted'), so no record can point at a deleted element. Elements made in the preview are not deleted here (removeAdded); an element
-// of the file that is deleted keeps its xml id taken (the scene still has it), so a new element never reuses the id a connector or an animation of the file may still name. There is no undo yet.
+// of the file that is deleted keeps its xml id taken (the scene still has it), so a new element never reuses the id a connector or an animation of the file may still name. (Undo / Redo of a deletion: see the next paragraphs.)
 //
 // LAYERS & ORDERING OF ORIGINAL ELEMENTS (Native N3). The stacking order of the slide is the order of the CHILDREN of each level of its tree (the slide's own level, and every group): the elements of the file and the elements
 // made in the preview share the slide's own level, so one can be put in front of or behind the other. A level that was reordered has ONE record in a sixth map, `stacks` (one per level, key = part + parent id):
@@ -78,6 +78,17 @@
 // the slide's shorter side (the other way when that would leave the slide), at the frame the original has NOW (its committed move and resize applied); the committed text and style edits of every copied element, the order of the children inside a copied group and the
 // moves / resizes of the children of a copied group are copied with new ids; deleted elements are left out. The original, the file, the parsed documents and the scene are not touched. Removing a copy (removeAdded) removes everything kept for the shapes inside it.
 //
+// UNDO / REDO (Native N5). EVERY operation above (move, resize, text edit, style edit, add, duplicate, remove / delete, arrange, Layers drop, align) is undoable, for the elements of the file and the elements made in the preview alike, through
+// ONE mechanism and not one inverse per operation: `history` (js/model/history.js) keeps, per logical action, a snapshot of the WHOLE content of the seven maps above from before and from after it, and undo / redo put the one or the
+// other back (restore). So the elements keep their ids, a duplicated group comes back with its children, its copied relationships and its inner order, a deleted element comes back with its move / resize / text / style records, and the
+// order of every list (the stacking order of the elements made in the preview, of the levels, of the deletions) is exactly what it was. The records are IMMUTABLE for this to be safe: every record is frozen when a snapshot first holds it (a
+// write to one throws instead of silently changing an old step) and a record is only ever replaced (setAddedText replaces the record of a text box instead of changing it). Snapshots share records, so an entry costs a few pointers.
+// Every method that changes the content (commit, commitResize, commitText, commitStyle, discard*, addElement / addTextBox / addIcon, duplicate*, reorder*, placeElement, setAddedText, removeAdded, deleteNative) is wrapped when the edit-state
+// is made: a call is ONE history entry unless it runs inside another run, and the page / the controller open a run of their own (`history.run(label, fn, { meta })`) around gestures that make several calls (align, distribute, reset) or
+// need a label and a selection of their own. A call that changes nothing (a refusal, a no-op) leaves no entry. history.undo() / redo() restore a snapshot and bump `version`, so a scene built before is built again (the page's signature
+// check does that) and the controller is attached again from the records. Nothing here, and nothing in the history, writes the PPTX XML, the parsed documents or the scene: restore only fills the seven maps. clear() (the deck is closing)
+// empties the history too: it is the one change that is not a step.
+//
 // Why the local move is exact: an element's world matrix is W = M * Lm, with M = parent child space -> slide and Lm = the element's own box transform (translate to its centre, rotate,
 // flip). Moving the box by l in the parent space gives W' = T(L * l) * W where L is the linear part of M (M's translation drops out). So the slide move d is reached by l = L^-1 * d: the
 // group's rotation, flips and (non-uniform) scale are undone exactly, and the element's OWN rotation and flips never enter (they act about its centre, which only translates).
@@ -90,6 +101,7 @@ import { validateIcon, iconFrame } from './icons.js';
 import { planDelete, referenceReport } from './native-delete.js';
 import { planMove, planDrop, layerTree, arrangeInfo, arrangeUnit, moveReport, stackZ, resolveOrder } from './native-layers.js';
 import { planDuplicate, buildClone, usedShapeIds } from './native-duplicate.js';
+import { createHistory } from './history.js';
 
 const E = 12700;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -223,6 +235,17 @@ function parsePatch(patch, old) {
   return out;
 }
 
+const STYLE_WORDS = { color: 'text colour', size: 'text size', font: 'font', b: 'bold', i: 'italic' };
+/** The name of a style change for the history: 'Reset style' when every part of the patch reverts, 'Change <what>' for one property, 'Change style' for several (anything malformed is just 'Change style'). */
+export function styleLabel(patch) {
+  if (!plain(patch)) return 'Change style';
+  const names = []; let set = false;
+  if (plain(patch.text)) for (const k of TEXT_KEYS) if (k in patch.text && patch.text[k] != null) { names.push(STYLE_WORDS[k]); set = true; }
+  if (plain(patch.fill)) { names.push('fill colour'); set = true; }
+  if (plain(patch.line)) { names.push('outline colour'); set = true; }
+  return !set ? 'Reset style' : names.length === 1 ? `Change ${names[0]}` : 'Change style';
+}
+
 /** The style of an element with a style record applied: the resolved fill / line with the edited colour (new objects; `e.style` itself is never written). Without a record it IS `e.style`. */
 export function effectiveStyle(e, rec) {
   if (!e) return null;
@@ -238,7 +261,7 @@ export function effectiveStyle(e, rec) {
 }
 
 /** A new, empty edit-state. */
-export function createEditState() {
+export function createEditState(opts = {}) {
   const moves = new Map(); // element id -> record
   const resizes = new Map(); // element id -> resize record (Phase 3.2.4-B)
   const texts = new Map(); // element id -> text record (Phase 3.2.5-B)
@@ -273,7 +296,29 @@ export function createEditState() {
   const orderAdded = (part, ids) => { const all = [...added.values()]; let k = 0; const rebuilt = all.map((r) => (r.part === part ? added.get(ids[k++]) : r)); added.clear(); for (const r of rebuilt) added.set(r.id, r); };
   const copyStack = (r) => ({ ...r, orig: [...r.orig], order: [...r.order] });
 
-  return {
+  // ---- Native N5: snapshots and the history (see the UNDO / REDO paragraph of the header) ----
+  const SLOTS = ['moves', 'resizes', 'texts', 'styles', 'added', 'deleted', 'stacks'];
+  const maps = { moves, resizes, texts, styles, added, deleted, stacks };
+  const frozen = new WeakSet();
+  /** Freeze a record and everything inside it (once): a record that a snapshot holds can never be changed behind the history's back. */
+  const seal = (o) => { if (o === null || typeof o !== 'object' || frozen.has(o)) return o; frozen.add(o); Object.freeze(o); for (const k of Object.keys(o)) seal(o[k]); return o; };
+  /** The whole content as an immutable snapshot: one Map per slot, the same (sealed) records, the same order. */
+  const capture = () => { const s = {}; for (const k of SLOTS) { const m = new Map(); for (const [id, r] of maps[k]) m.set(id, seal(r)); s[k] = m; } return Object.freeze(s); };
+  /** Put the content back to a snapshot: every map is emptied and filled again in the snapshot's order. The content version moves forward (never back), so anything built from the old content is built again. */
+  const restore = (snap) => { for (const k of SLOTS) { const m = maps[k]; m.clear(); for (const [id, r] of snap[k]) m.set(id, r); } version++; };
+  /** Whether two snapshots hold the same content, in the same order (a record that was replaced by an equal one is the same). */
+  const sameSnap = (a, b) => {
+    if (a === b) return true;
+    for (const k of SLOTS) {
+      const x = a[k]; const y = b[k]; if (x.size !== y.size) return false;
+      const ix = x.entries(); const iy = y.entries();
+      for (let n = 0; n < x.size; n++) { const [kx, vx] = ix.next().value; const [ky, vy] = iy.next().value; if (kx !== ky) return false; if (vx !== vy && JSON.stringify(vx) !== JSON.stringify(vy)) return false; }
+    }
+    return true;
+  };
+  const history = createHistory({ capture, restore, same: sameSnap, ...(opts.historyLimit ? { limit: opts.historyLimit } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.coalesceMs != null ? { coalesceMs: opts.coalesceMs } : {}) });
+
+  const api = {
     /**
      * Keep the COMPLETED move of one element: `dx` / `dy` is its total offset from the file position in slide points (the preview offset). Replaces an earlier record of the same
      * element; a zero offset removes it (the element is back at its file position). Returns { ok: true, edit, changed } (edit is null for the zero offset) or { ok: false, reason }.
@@ -667,7 +712,7 @@ export function createEditState() {
       if (!Array.isArray(texts) || !texts.every((t) => typeof t === 'string')) return { ok: false, reason: 'bad-text' };
       const list = texts.length ? texts : ['']; const paras = list.map((text) => ({ text, rtl: paraRtl(text) }));
       const changed = JSON.stringify(paras) !== JSON.stringify(r.paras);
-      if (changed) { r.paras = paras; version++; }
+      if (changed) { added.set(id, { ...r, paras }); version++; } // (the record is replaced, not changed: a snapshot may hold the old one; the Map keeps its place in the order)
       return { ok: true, changed, empty: isBlankText(list) };
     },
     /** Delete a box with everything kept for it (its move, resize and style too). */
@@ -718,11 +763,31 @@ export function createEditState() {
     /** Forget every edit of one element, its move, its resize, its text and its style (it is back at its file frame, text and style). */
     discard(id) { const a = moves.delete(id); const b = resizes.delete(id); const c = texts.delete(id); const d = styles.delete(id); if (a || b || c || d) version++; },
     /** Forget every move, every resize, every text edit and every style edit, and every new text box (the deck is closing). */
-    clear() { if (moves.size || resizes.size || texts.size || styles.size || added.size || deleted.size || stacks.size) version++; moves.clear(); resizes.clear(); texts.clear(); styles.clear(); added.clear(); deleted.clear(); stacks.clear(); },
+    clear() { if (moves.size || resizes.size || texts.size || styles.size || added.size || deleted.size || stacks.size) version++; moves.clear(); resizes.clear(); texts.clear(); styles.clear(); added.clear(); deleted.clear(); stacks.clear(); history.clear(); }, // (Native N5: the deck is closing, so its history goes with it; this is the one change that is not a step)
     /** The number of elements that hold a committed move, a committed resize, a committed text edit, a committed style edit or a deletion (Native N2). */
     get size() { return new Set([...moves.keys(), ...resizes.keys(), ...texts.keys(), ...styles.keys(), ...deleted.keys()]).size; },
     get version() { return version; },
   };
+
+  // Native N5: every method that changes the content is ONE history entry (or part of the entry of the run it is called in). The wrapper keeps `this`, so a method that calls another one (duplicateAdded -> duplicateNative,
+  // deleteNative -> removeAdded, addTextBox -> addElement) is still one step. A call that changes nothing records nothing. The page and the controller wrap gestures of several calls in a run of their own (history.run).
+  const WORDS = { front: 'Bring to front', back: 'Send to back', forward: 'Bring forward', backward: 'Send backward' };
+  const TRACKED = {
+    commit: 'Move', commitResize: 'Resize', commitText: 'Edit text', commitStyle: (scene, id, patch) => styleLabel(patch),
+    discardText: 'Reset text', discardStyle: 'Reset style', discardResize: 'Reset size', discard: 'Reset element',
+    addElement: (scene, kind) => (kind === 'textbox' ? 'Add text box' : 'Add shape'), addTextBox: 'Add text box', addIcon: 'Add icon',
+    duplicateAdded: 'Duplicate', duplicateElement: 'Duplicate', duplicateNative: 'Duplicate',
+    reorderAdded: (id, to) => WORDS[to] || 'Change layer order', reorderElement: (scene, id, to) => WORDS[to] || 'Change layer order', placeElement: 'Move layer',
+    setAddedText: 'Edit text', removeAdded: 'Delete', deleteNative: 'Delete',
+  };
+  for (const [name, label] of Object.entries(TRACKED)) {
+    const raw = api[name];
+    api[name] = function tracked(...args) { return history.run(typeof label === 'function' ? label(...args) : label, () => raw.apply(this, args)); };
+  }
+  /** The history of this edit-state (js/model/history.js): run(label, fn, { meta, coalesce, annul }), undo(), redo(), canUndo, canRedo, undoLabel, redoLabel, subscribe(fn), breakCoalesce(), clear(). */
+  api.history = history;
+  api.styleLabel = styleLabel; // (the name of a style change, for the controller's run)
+  return api;
 }
 
 const BY_DECK = new WeakMap();

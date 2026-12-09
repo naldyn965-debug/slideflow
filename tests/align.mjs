@@ -768,7 +768,7 @@ async function openRendered(pg, name, file = SEL) {
   const p0 = await panel();
   ok(p0.hidden, 'with nothing on the slide to align (no element of the file, none made) the Align panel is hidden (the layout is what it was)', p0);
   const btnList = await ui.evaluate(() => [...document.querySelectorAll('.sf-add .btn')].map((b) => `${b.dataset.act}:${b.dataset.shape || ''}:${b.textContent}:${b.disabled}`));
-  ok(btnList.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|open-library::Icons:false|duplicate-added::Duplicate:true|remove-added::Remove:true', 'the add row has exactly the nine controls it had (the align controls live in their own panel)', btnList);
+  ok(btnList.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|open-library::Icons:false|undo::Undo:true|redo::Redo:true|duplicate-added::Duplicate:true|remove-added::Remove:true', 'the add row has exactly the nine controls it had plus (Native N5) Undo and Redo (the align controls live in their own panel)', btnList);
   ok(await ui.evaluate(() => !document.querySelector('.sf-add .sf-align-op') && !!document.querySelector('.stage-wrap > .sf-align')), 'the panel sits in the stage, outside the add rows');
 
   await add('rect'); await add('ellipse'); await add('roundRect');

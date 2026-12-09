@@ -81,7 +81,7 @@ export function styleBar({ edits }) {
   function update(force = false) {
     const id = sel ? sel.id : null; const e = id && scene ? scene.byId.get(id) : null; const d = e ? describe(e) : null;
     if (id !== lastId) { lastId = id; say(!id ? HINT : d ? '' : 'This element cannot be styled here.'); }
-    const put = (input, v) => { if (force || input.ownerDocument.activeElement !== input) input.value = v; };
+    const put = (input, v) => { if (force || input.ownerDocument.activeElement !== input) { input.value = v; if (force) input.removeAttribute('data-dirty'); } };
     const on = (input, flag) => { input.disabled = !flag; };
     on(c.textColor, d && d.textColor); on(c.size, d && d.text); on(c.font, d && d.text); on(c.bold, d && d.text); on(c.italic, d && d.text);
     on(c.fill, d && d.fill); on(c.line, d && d.line); on(c.reset, d && edits.hasStyle(id));
@@ -95,9 +95,9 @@ export function styleBar({ edits }) {
   }
 
   /** Apply a patch to the selected element through the controller. Resolves to the controller's result, or null when nothing is selected. */
-  async function apply(patch, force = true) {
+  async function apply(patch, force = true, opts) {
     const id = sel ? sel.id : null; const my = gen; if (id == null) return null;
-    let r; try { r = await sel.style(id, patch); } catch { r = { ok: false, reason: 'not-styleable' }; }
+    let r; try { r = await sel.style(id, patch, opts); } catch { r = { ok: false, reason: 'not-styleable' }; }
     if (my !== gen) return r; // the slide was drawn again meanwhile: the new one shows the state
     if (!r.ok) say(REASON[r.reason] || 'That style could not be applied.');
     else if (r.stale) { /* a newer change of this element is on its way and will say it */ }
@@ -108,9 +108,12 @@ export function styleBar({ edits }) {
     return r;
   }
   const hex = (input) => input.value.replace('#', '').toUpperCase();
-  c.textColor.addEventListener('input', () => apply({ text: { color: hex(c.textColor) } }, false));
-  c.fill.addEventListener('input', () => apply({ fill: { hex: hex(c.fill) } }, false));
-  c.line.addEventListener('input', () => apply({ line: { hex: hex(c.line) } }, false));
+  // Native N5: a colour box fires `input` for every colour on the way (dragging in the picker): the controller merges those into ONE Undo step per element and property (`coalesce`)
+  c.textColor.addEventListener('input', () => apply({ text: { color: hex(c.textColor) } }, false, { coalesce: true }));
+  c.fill.addEventListener('input', () => apply({ fill: { hex: hex(c.fill) } }, false, { coalesce: true }));
+  c.line.addEventListener('input', () => apply({ line: { hex: hex(c.line) } }, false, { coalesce: true }));
+  // Native N5: a text box of the bar with typing that is not committed yet keeps the browser's own Ctrl+Z (`data-dirty`); once committed (change) or left, Ctrl+Z is the history's
+  for (const box of [c.size, c.font]) { box.addEventListener('input', () => box.setAttribute('data-dirty', 'true')); box.addEventListener('focusout', () => box.removeAttribute('data-dirty')); box.addEventListener('change', () => box.removeAttribute('data-dirty')); }
   c.size.addEventListener('change', () => {
     const t = c.size.value.trim(); const v = Number(t);
     if (t === '') return apply({ text: { size: null } }); // an empty box goes back to the file's size

@@ -245,7 +245,7 @@ async function openRendered(pg, name, file = SEL) {
 
   // buttons
   const btns = await ui.evaluate(() => [...document.querySelectorAll('.sf-add .btn')].map((b) => `${b.dataset.act}:${b.dataset.shape || ''}:${b.textContent}:${b.disabled}`));
-  ok(btns.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|open-library::Icons:false|duplicate-added::Duplicate:true|remove-added::Remove:true', 'the controls: the add buttons and Icons as before, then Duplicate and Remove (both off while nothing that can be copied is selected)', btns);
+  ok(btns.join('|') === 'add-textbox:textbox:Add text box:false|add-shape:rect:Rectangle:false|add-shape:roundRect:Rounded rectangle:false|add-shape:ellipse:Ellipse:false|add-shape:line:Line:false|add-shape:arrow:Arrow:false|open-library::Icons:false|undo::Undo:true|redo::Redo:true|duplicate-added::Duplicate:true|remove-added::Remove:true', 'the controls: the add buttons and Icons as before, then (Native N5) Undo and Redo (off while the history is empty), then Duplicate and Remove (both off while nothing that can be copied is selected)', btns);
   const attrs = await ui.evaluate(() => { const d = document.querySelector('.sf-add-dup'); const r = document.querySelector('.sf-add-rm'); return { dt: d.title, dk: d.getAttribute('aria-keyshortcuts'), rt: r.title, rk: r.getAttribute('aria-keyshortcuts'), hint: document.querySelector('.sf-add-hint').textContent, type: [d.type, r.type] }; });
   ok(/Ctrl\+D/.test(attrs.dt) && /Cmd\+D/.test(attrs.dt) && attrs.dk === 'Control+D Meta+D' && /Delete/.test(attrs.rt) && attrs.rk === 'Delete Backspace' && /Duplicate \(Ctrl\/Cmd\+D\)/.test(attrs.hint) && /Remove \(Delete\)/.test(attrs.hint) && attrs.type.join() === 'button,button', 'the controls say what they do and which keys do it (title, aria-keyshortcuts, the hint line)', attrs);
   ok((await selId()) === null && (await ui.evaluate(() => document.querySelector('.sf-sel-status').textContent)).startsWith('Nothing selected'), 'nothing is selected at the start');
@@ -460,7 +460,7 @@ async function openRendered(pg, name, file = SEL) {
   });
   await ui.click('.modal [aria-label="Close"]'); await ui.waitForTimeout(300);
   const netNow = () => ui.evaluate(() => [...globalThis.__net].filter(([, v]) => v !== 0).map(([k, v]) => `${k}=${v}`).join());
-  const net0 = await netNow(); ok(/doc:keydown=-1/.test(net0), 'closing the dialog removed the keydown listener the panel had put on the document', net0);
+  const net0 = await netNow(); ok(/doc:keydown=-2/.test(net0), 'closing the dialog removed BOTH keydown listeners the panel had put on the document (the Duplicate / Delete keys and, Native N5, the Undo / Redo keys)', net0);
   const reopen = async () => { await ui.click('.tpl:has-text("Dup deck") >> text=Preview'); await ui.waitForSelector('.film-item'); await ui.click('role=tab[name="Rendered"]'); await ui.waitForSelector('.rendered-host .sf-slide .sf-el'); await idle(); };
   await reopen(); await ui.click('.sf-add-sh[data-shape="rect"]'); await idle(); await ui.keyboard.press('Control+d'); await idle(); await ui.keyboard.press('Delete'); await idle();
   ok((await added()).length === 1, 'reopened: a clean deck (the earlier elements are gone), and the keys work');

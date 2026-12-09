@@ -86,8 +86,13 @@
 //     offset, enclosed, so a rotated element is aligned by the box that encloses it), asks js/model/align.js for the shift and applies it through the SAME offsets and the SAME edits.commit as a drag (setOffset + commit; all or
 //     nothing), so rendering, selection, layers and edit-state cannot disagree. An original element's move is the edit-state's ordinary move record (converted to its parent group's coordinates), never an XML change.
 //   - distribute(axis): equal gaps between the elements MADE IN THE PREVIEW on this slide only (unchanged, not part of Native N1: the original elements are not moved by it).
+// UNDO / REDO (Native N5). The controller keeps no history of its own: every gesture that commits to the edit-state runs through `hist(label, id, fn)` = edits.history.run(label, fn, { meta }) (js/model/history.js), so a gesture of several commits
+// is ONE step: a move (commit), a resize (commitResize), a text edit when the session ends (setAddedText / commitText), a style change (commitStyle; a colour dragged in a picker passes `{ coalesce: true }` and is merged into one step per element and
+// property), an align or a distribute (applyOffsets: several elements, and an all-or-nothing batch that put everything back leaves NO step) and reset() (the discards). The step carries { slide, selBefore, selAfter } so the page can show the slide
+// of the step and select the element again. Undo / Redo never reach this controller: the page restores the edit-state and draws the slide again, which attaches a new controller from the restored records (`sizes` / `offsets` are rebuilt from the
+// edit-state, not from this controller's memory). Changing the selection ends a colour merge (breakCoalesce).
 // STYLES (Phase 3.2.6-C). With an `edits` option this controller is the one place that connects the edit-state's style records (3.2.6-A) to the renderer's handle.setStyle (3.2.6-B): it asks the edit-state what a record is
-// and asks the renderer to draw it, and decides neither. Nothing is written to the scene or the XML, nothing is exported, there is no control and no undo (all later stages).
+// and asks the renderer to draw it, and decides neither. Nothing is written to the scene or the XML and nothing is exported (a later stage). The controller has no control of its own; since Native N5 a committed style change is one step of the edit-state's history (see UNDO / REDO below).
 //   - style(id, patch) (async) commits the patch to the edit-state (commitStyle) and draws the element's record; it resolves to the commit's result plus { drawn, stale }. A commit that is refused or changes nothing draws nothing.
 //     Text edit mode ends first (reason 'style'; its draft is kept like on any exit but Escape) because the draw replaces the text box under the caret.
 //   - A controller attached to the slide again (a redraw, another slide and back, another tab and back) draws the committed style records of its slide, after the committed moves, resizes and texts: `ready` resolves when
@@ -109,6 +114,7 @@ const TAP = { mouse: 4, pen: 6, touch: 10 }; // max pointer travel (CSS px) betw
 const SLOP = { mouse: 3, pen: 6, touch: 10 }; // reach around the pointer (CSS px) for hairline outlines
 const SNAP_PX = { mouse: 6, pen: 8, touch: 10 }; // Phase 3.2.7-F: how close (CSS px, so the same on screen at every zoom) a dragged element's line must come to a line of the slide or of another element made in the preview to snap onto it
 const r3 = (n) => Math.round(n * 1000) / 1000;
+const ALIGN_LABEL = { left: 'Align left', hcenter: 'Center horizontally', right: 'Align right', top: 'Align top', vcenter: 'Center vertically', bottom: 'Align bottom' }; // (Native N5: the names of the steps in the history)
 const r6 = (n) => Math.round(n * 1e6) / 1e6;
 const ZERO = Object.freeze({ dx: 0, dy: 0 });
 // Resize (Phase 3.2.4-A). Handle -> direction of the dragged edge(s) in the element's own frame; reach (CSS px) around a handle's centre that a press must be within. The size limits (smallest size MIN_PT;
@@ -213,6 +219,12 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
   let snapOn = snap !== false; let guideEl = null; // Phase 3.2.7-F: snapping on / off (the host's switch) and the guide lines drawn while a snapped move is in progress
   const offsetOf = (id) => offsets.get(id) || ZERO;
   const sizeOf = (id) => sizes.get(id) || null;
+  /** Native N5: run `fn` as ONE step of the edit-state's history (a gesture that commits several records is still one Undo), with the slide and the selection the page restores on Undo / Redo. `id` = the element the step is about (default: the selection); without a history it just runs. */
+  const hist = (label, id, fn, extra) => {
+    if (!edits || !edits.history) return fn();
+    const sid = id === undefined ? selected : id; const sel = sid == null ? null : { id: sid };
+    return edits.history.run(label, fn, { meta: { slide: scene.index, selBefore: sel, selAfter: sel }, ...(extra || {}) });
+  };
 
   /** The id of the element that is visually on top at a client point, or null for empty space. */
   function pick(x, y, pointerType = 'mouse') {
@@ -357,10 +369,10 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     if (!drag) return;
     const dr = drag; drag = null;
     if (dr.hdl) {
-      if (keep && edits && !edits.commitResize(scene, dr.id, sizes.get(dr.id) || null).ok) keep = false; // no entry in `sizes` = back at the file size: that commit removes the record
+      if (keep && edits && !hist('Resize', dr.id, () => edits.commitResize(scene, dr.id, sizes.get(dr.id) || null)).ok) keep = false; // no entry in `sizes` = back at the file size: that commit removes the record
       if (!keep) setSize(dr.id, dr.fromSize);
     } else {
-      if (keep && edits) { const o = offsetOf(dr.id); if (!edits.commit(scene, dr.id, o.dx, o.dy).ok) keep = false; }
+      if (keep && edits) { const o = offsetOf(dr.id); if (!hist('Move', dr.id, () => edits.commit(scene, dr.id, o.dx, o.dy)).ok) keep = false; }
       if (!keep) setOffset(dr.id, dr.from);
     }
     setCursor(''); guidesOff();
@@ -429,7 +441,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     if (selected !== id || !scene.byId.has(id) || (made && !edits.isAdded(id))) return { ok: false, reason: 'gone' };
     const box = boxAt(id); const sh = box && alignShift(box, mode, scene.width / E, scene.height / E); if (!sh) return { ok: false, reason: 'refused' };
     if (Math.abs(sh.dx) <= SNAP_EPS && Math.abs(sh.dy) <= SNAP_EPS) return { ok: true, changed: false, id, mode, dx: 0, dy: 0 };
-    const o = offsetOf(id); const r = applyOffsets([{ id, dx: o.dx + sh.dx, dy: o.dy + sh.dy }]);
+    const o = offsetOf(id); const r = hist(ALIGN_LABEL[mode], id, () => applyOffsets([{ id, dx: o.dx + sh.dx, dy: o.dy + sh.dy }]));
     return r.ok ? { ok: true, changed: true, id, mode, dx: sh.dx, dy: sh.dy } : { ok: false, reason: 'refused' };
   }
   /** Give the elements made in the preview on this slide equal gaps along one axis ('horizontal' | 'vertical'), see js/model/align.js. Returns { ok: true, changed, axis, count, gap } or { ok: false, reason } with nothing
@@ -445,7 +457,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     if (!res.ok) return { ok: false, reason: res.reason };
     if (!res.changed) return { ok: true, changed: false, axis, count: ids.length, gap: res.gap };
     const hz = axis === 'horizontal';
-    const r = applyOffsets(res.shifts.filter((x) => Math.abs(x.d) > 1e-9).map((x) => { const o = offsetOf(x.id); return { id: x.id, dx: o.dx + (hz ? x.d : 0), dy: o.dy + (hz ? 0 : x.d) }; }));
+    const r = hist(hz ? 'Distribute horizontally' : 'Distribute vertically', undefined, () => applyOffsets(res.shifts.filter((x) => Math.abs(x.d) > 1e-9).map((x) => { const o = offsetOf(x.id); return { id: x.id, dx: o.dx + (hz ? x.d : 0), dy: o.dy + (hz ? 0 : x.d) }; })));
     return r.ok ? { ok: true, changed: true, axis, count: ids.length, gap: res.gap } : { ok: false, reason: 'refused' };
   }
   /** Text edit mode (Phase 3.2.5-A): start it for the selected element (`pt` = client point for the caret), or report why not. Returns { ok: true } or { ok: false, reason, message }. */
@@ -486,10 +498,10 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     editing = null; let committed = false; let changed = false;
     let box = null; // Phase 3.2.7-A: set for a new text box: { empty } = what its record holds now
     if (edits && edits.isAddedText && edits.isAddedText(id)) {
-      if (draft && draft.free) { const r = edits.setAddedText(id, draft.texts); committed = r.ok; changed = r.ok && r.changed; }
+      if (draft && draft.free) { const r = hist('Edit text', id, () => edits.setAddedText(id, draft.texts)); committed = r.ok; changed = r.ok && r.changed; }
       const rec = edits.getAdded(id); box = { empty: !rec || isBlankText(rec.paras.map((p) => p.text)) };
     } else if (draft && edits) {
-      const r = edits.commitText(scene, id, draft); committed = r.ok; changed = r.ok && r.changed;
+      const r = hist('Edit text', id, () => edits.commitText(scene, id, draft)); committed = r.ok; changed = r.ok && r.changed;
       if (changed) handle.setText?.(id, edits.effectiveText(scene.byId.get(id)), true, edits.hasText(id)); // (a shape back at the file's text is drawn as the file has it)
     }
     const node = handle.nodes.get(id);
@@ -515,11 +527,12 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
    * Change the style of an element (Phase 3.2.6-C): `patch` is the edit-state's { text?, fill?, line? } (see commitStyle; `null` reverts). Resolves to { ok, reason? } as commitStyle answers, plus for a commit that changed something
    * { drawn, stale }. Extra reasons: 'no-edit-state' (the controller has no edit-state to keep it in), 'not-styleable' (also for an element that is not drawn / selectable here), 'disposed'. Nothing is changed on a refusal.
    */
-  async function style(id, patch) {
+  async function style(id, patch, opts) {
     if (disposed) return { ok: false, reason: 'disposed' };
     if (!edits || typeof edits.commitStyle !== 'function' || typeof edits.getStyle !== 'function') return { ok: false, reason: 'no-edit-state' };
     if (!selectable(scene, handle, id)) return { ok: false, reason: 'not-styleable' };
-    const r = edits.commitStyle(scene, id, patch);
+    const name = edits.styleLabel ? edits.styleLabel(patch) : 'Change style'; // Native N5: one step; a colour dragged in a picker (`opts.coalesce`, one commit per input event) is merged into one step per element and property
+    const r = hist(name, id, () => edits.commitStyle(scene, id, patch), opts && opts.coalesce && /^Change (?!style$)/.test(name) ? { coalesce: `style:${id}:${name}` } : undefined);
     if (!r.ok) return r;
     if (!r.changed) return { ...r, drawn: false, stale: false }; // (already what the edit-state holds, so it is already what is drawn)
     endEdit('style'); // the text box is drawn again: a draft being typed is kept first
@@ -530,6 +543,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
   function select(id) {
     if (!selectable(scene, handle, id)) return false;
     if (id === selected) return true;
+    edits?.history?.breakCoalesce(); // (Native N5: another element: a colour change does not merge across it)
     endEdit('select');
     finishDrag(false); setCursor('');
     if (selected != null) grabbable(selected, false);
@@ -540,6 +554,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
   }
   function clear() {
     if (selected == null) return;
+    edits?.history?.breakCoalesce();
     endEdit('clear');
     finishDrag(false); setCursor('');
     grabbable(selected, false);
@@ -637,7 +652,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     /** The preview offset of an element in slide points ({ dx: 0, dy: 0 } when it has not been moved). */
     offset(id) { return { ...offsetOf(id) }; },
     /** Put every moved and resized element of this slide back at its file frame, committed moves and resizes included (the explicit undo: there is nothing to undo in the scene). */
-    reset() { endEdit('reset'); finishDrag(false); if (edits) { if (edits.discardStyle && edits.stylesForSlide) for (const m of edits.stylesForSlide(scene.part)) { edits.discardStyle(m.id); drawStyle(m.id); } let t = false; for (const m of edits.textsForSlide(scene.part)) { edits.discardText(m.id); handle.setText?.(m.id, scene.byId.get(m.id).text, false); t = true; } if (t) handle.fitText(); } for (const id of [...sizes.keys()]) { setSize(id, null); edits?.discardResize(id); } for (const id of [...offsets.keys()]) { setOffset(id, ZERO); edits?.discard(id); } },
+    reset() { endEdit('reset'); finishDrag(false); hist('Reset slide edits', null, () => { if (edits) { if (edits.discardStyle && edits.stylesForSlide) for (const m of edits.stylesForSlide(scene.part)) { edits.discardStyle(m.id); drawStyle(m.id); } let t = false; for (const m of edits.textsForSlide(scene.part)) { edits.discardText(m.id); handle.setText?.(m.id, scene.byId.get(m.id).text, false); t = true; } if (t) handle.fitText(); } for (const id of [...sizes.keys()]) { setSize(id, null); edits?.discardResize(id); } for (const id of [...offsets.keys()]) { setOffset(id, ZERO); edits?.discard(id); } }); },
     /** The size of an element as drawn, in slide points: { w, h } and { dw, dh } against the file ({ dw: 0, dh: 0 } when it has not been resized). With an `edits` option a completed resize is in the edit-state too. */
     size(id) { return sizeInfo(id); },
     /** Phase 3.2.7-F / Native N1: align the selected element (original or made in the preview) to the slide ('left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'): see alignSelected(). */
