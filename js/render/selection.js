@@ -106,6 +106,7 @@ import { aabb, alignShift, distributeShifts, snapMove, guidesFor, ALIGN_MODES, S
 import { textEditability, startTextEdit } from './text-edit.js';
 import { startFreeEdit } from './textbox-edit.js'; // Phase 3.2.7-A: the editor of a new text box
 import { isBlankText } from '../model/textbox.js';
+import { angleAt, snapDeg, roundDeg } from '../model/transform.js';
 import { fontStack } from './fonts.js';
 const E = 12700;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -202,12 +203,13 @@ function nearOutline(root, handle, scene, x, y, reachPx, offsetOf = () => ZERO, 
  * `onEdit({ id, phase, reason?, message? })` (Phase 3.2.5-A) fires when text edit mode starts ('start'), ends ('end', with the reason: escape, outside, select, clear, reset, dispose, blur, structure, api) or is refused ('refused', with a reason code and a message for the status line).
  * `edits` (Phase 3.2.3-B / 3.2.4-B, optional) is the deck's temporary edit-state: completed moves and completed resizes are committed to it and its moves and resizes for this slide are drawn on attach (see the header).
  */
-export function attachSelection(handle, scene, { onChange, onMove, onResize, onEdit, edits, snap } = {}) {
+export function attachSelection(handle, scene, { onChange, onMove, onResize, onRotate, onEdit, edits, snap } = {}) {
   const { root } = handle;
   let selected = null; let outline = null; let down = null;
   const offsets = new Map(); // id -> { dx, dy } preview offset in slide points (never written to the scene)
   const sizes = new Map(); // id -> { w, h, tx, ty } resize (Phase 3.2.4-A preview, committed by 3.2.4-B): the frame as drawn, in slide points: size, and the shift of its centre from the file frame's (never written to the scene)
   const tf0 = new Map(); // id -> the `transform` the renderer gave the node (its rotation), put back when the resize preview goes
+  const rots = new Map(); // id -> the DRAWN rotation (degrees) of a rotation drag in progress or just kept (Native N6-A: never written to the scene; the host builds the scene again from the edit-state's record)
   let curNow = ''; // resize cursor currently shown
   let editing = null; // { id, session } while the text of the selected element is being edited (Phase 3.2.5-A)
   let lastTap = null; // { id, t, x, y } the last tap of a pen or finger on a selected element: a second one close by is a double tap
@@ -255,7 +257,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
    *  `transform`, the outline is not, so its handles keep their screen size). */
   function styleOutline(o, id) {
     const n = handle.nodes.get(id).style; const r = sizes.get(id); const W = scene.byId.get(id)?.world;
-    let left = n.left; let top = n.top; let width = n.width; let height = n.height; const tf = tf0.has(id) ? tf0.get(id) : n.transform;
+    let left = n.left; let top = n.top; let width = n.width; let height = n.height; const tf = rots.has(id) ? `rotate(${r6(rots.get(id))}deg)` : tf0.has(id) ? tf0.get(id) : n.transform;
     if (r && W) { const L2 = (v) => `calc(var(--u) * ${r3(v)})`; width = L2(r.w); height = L2(r.h); left = L2(W.cx / E + r.tx - r.w / 2); top = L2(W.cy / E + r.ty - r.h / 2); }
     const Wd = `max(${width}, 6px)`; const Ht = `max(${height}, 6px)`;
     o.style.width = Wd; o.style.height = Ht;
@@ -312,11 +314,12 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
   /** Draw the resize preview of `id`: its node gets `translate(shift) <its own rotation> scale(sx, sy)` as `transform` (scaled about its centre in its own frame, then turned, then shifted), its outline the resized frame. */
   function placeSize(id) {
     const n = handle.nodes.get(id); if (!n) return;
-    const r = sizes.get(id); const W = scene.byId.get(id)?.world;
-    if (r && W) {
+    const r = sizes.get(id); const W = scene.byId.get(id)?.world; const rt = rots.get(id);
+    if ((r || rt !== undefined) && W) {
       if (!tf0.has(id)) tf0.set(id, n.style.transform);
-      const [kx, ky] = scaleOf(W, r);
-      n.style.transform = `translate(calc(var(--u) * ${r3(r.tx)}), calc(var(--u) * ${r3(r.ty)})) ${tf0.get(id)} scale(${r6(kx)}, ${r6(ky)})`.replace(/\s+/g, ' ');
+      const base = rt !== undefined ? `rotate(${r6(rt)}deg)` : tf0.get(id); // (Native N6-A: a rotation in progress replaces the rotation the renderer gave the node)
+      if (r) { const [kx, ky] = scaleOf(W, r); n.style.transform = `translate(calc(var(--u) * ${r3(r.tx)}), calc(var(--u) * ${r3(r.ty)})) ${base} scale(${r6(kx)}, ${r6(ky)})`.replace(/\s+/g, ' '); }
+      else n.style.transform = base;
     } else if (tf0.has(id)) { const t = tf0.get(id); if (t) n.style.transform = t; else n.style.removeProperty('transform'); tf0.delete(id); }
     if (outline && selected === id) styleOutline(outline, id);
   }
@@ -327,6 +330,33 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     placeSize(id);
   }
   const sizeInfo = (id) => { const W = scene.byId.get(id)?.world; const f = frameOf(id); return { w: f.w, h: f.h, dw: f.w - W.w / E, dh: f.h - W.h / E }; };
+  const blockSelect = (e) => e.preventDefault(); // no text selection while an element is being dragged
+  // ---- rotation (Native N6-A) ----
+  /** The rotation handle (the knob above the top-centre handle) of the selected element, when pressing it may rotate: the edit-state can keep a rotation and the element can be turned. Distance (client px) from a client point to the knob's centre, or null. */
+  function knobDist(x, y, type) {
+    if (!outline || !edits || !edits.commitRotation || !edits.canRotate || selected == null || !edits.canRotate(scene, selected)) return null;
+    const k = outline.querySelector('.sf-rot'); if (!k) return null;
+    const r = k.getBoundingClientRect(); if (!(r.width > 0)) return null;
+    const d = Math.hypot(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
+    return d <= HREACH[type] ? d : null;
+  }
+  /** What a press at a client point grabs on the selected element: { spin: true } (the knob), { hdl } (a resize handle) or null; the nearer of the two wins where their reaches overlap. */
+  function grabAt(x, y, type) {
+    const hdl = handleAt(x, y, type); const kd = knobDist(x, y, type);
+    if (kd == null) return hdl ? { hdl } : null;
+    if (hdl) { const hr = outline.querySelector(`.sf-hdl[data-h="${hdl}"]`)?.getBoundingClientRect(); if (hr && Math.hypot(x - (hr.left + hr.width / 2), y - (hr.top + hr.height / 2)) <= kd) return { hdl }; }
+    return { spin: true };
+  }
+  /** The angle `id` is drawn at, degrees clockwise: the rotation preview when there is one, else the scene's. */
+  const drawnRot = (id) => (rots.has(id) ? rots.get(id) : scene.byId.get(id)?.world?.rot || 0);
+  function setRot(id, deg) { if (deg == null) rots.delete(id); else rots.set(id, deg); placeSize(id); }
+  /** Rotation drag: the element turns by the angle the pointer travelled round its centre since the press; Shift snaps the DRAWN angle to 15 degree steps. */
+  function rotateTo(p, shift) {
+    const r = drag.spin; const raw = r.start + (angleAt(r.cx, r.cy, p[0], p[1]) - r.a0);
+    const deg = shift ? snapDeg(raw) : roundDeg(raw);
+    drag.shift = shift; setRot(drag.id, deg);
+    onRotate?.({ id: drag.id, rot: deg, phase: 'move' });
+  }
   /** Resize drag: the dragged edge(s) follow the pointer's travel since the press, measured in the element's own (rotated) frame; the opposite edge / corner stays where it was. */
   function resizeTo(p, d) {
     const W = scene.byId.get(drag.id)?.world; if (!W) return;
@@ -339,24 +369,30 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     const ax = (sx * (w - f.w)) / 2; const ay = (sy * (h - f.h)) / 2;
     setSize(drag.id, { w, h, tx: f.tx + ax * c - ay * s, ty: f.ty + ax * s + ay * c });
   }
-  const blockSelect = (e) => e.preventDefault(); // no text selection while an element is being dragged
   const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishDrag(false); } };
   const onBlur = () => finishDrag(false);
-  const onAlt = (e) => { if (e.key === 'Alt' && drag && !drag.hdl && drag.last && down) { e.preventDefault(); follow({ clientX: drag.last.x, clientY: drag.last.y, altKey: e.type === 'keydown' }, down); } }; // Alt pressed or released mid-drag turns snapping off / on at once (a bare Alt would also wake the browser's menu)
+  const onAlt = (e) => { if (e.key === 'Shift' && drag && drag.spin && drag.last && down) { follow({ clientX: drag.last.x, clientY: drag.last.y, shiftKey: e.type === 'keydown' }, down); return; } if (e.key === 'Alt' && drag && !drag.spin && !drag.hdl && drag.last && down) { e.preventDefault(); follow({ clientX: drag.last.x, clientY: drag.last.y, altKey: e.type === 'keydown' }, down); } }; // Alt pressed or released mid-drag turns snapping off / on at once (a bare Alt would also wake the browser's menu)
   function beginDrag(d) {
     if (drag || !selected || !d.p0) return false;
     drag = { id: selected, pid: d.id, from: { ...offsetOf(selected) }, hdl: d.hdl || null, fromSize: d.hdl ? sizeOf(selected) : null };
+    if (d.spin) { // Native N6-A: a rotation drag turns the element about its drawn centre, relative to where the pointer was pressed
+      const W = scene.byId.get(selected).world; const rs = sizes.get(selected); const off = offsetOf(selected);
+      const cx = W.cx / E + (rs ? rs.tx : 0) + off.dx; const cy = W.cy / E + (rs ? rs.ty : 0) + off.dy;
+      drag.spin = { cx, cy, a0: angleAt(cx, cy, d.p0[0], d.p0[1]), start: drawnRot(selected), from: rots.has(selected) ? rots.get(selected) : null };
+      setCursor('grabbing');
+    }
     if (drag.hdl) setCursor(cursorFor(drag.hdl, rotOf(selected)));
     try { root.setPointerCapture(d.id); } catch { /* the pointer is already gone: its pointerup / pointercancel will not come, the next event ends the drag */ }
     root.style.userSelect = 'none'; globalThis.getSelection?.()?.removeAllRanges();
     document.addEventListener('keydown', onKey, true); document.addEventListener('selectstart', blockSelect, true); window.addEventListener('blur', onBlur);
     document.addEventListener('keydown', onAlt, true); document.addEventListener('keyup', onAlt, true);
-    if (drag.hdl) onResize?.({ id: drag.id, ...sizeInfo(drag.id), phase: 'start' }); else onMove?.({ id: drag.id, ...offsetOf(drag.id), phase: 'start' });
+    if (drag.spin) onRotate?.({ id: drag.id, rot: drag.spin.start, phase: 'start' }); else if (drag.hdl) onResize?.({ id: drag.id, ...sizeInfo(drag.id), phase: 'start' }); else onMove?.({ id: drag.id, ...offsetOf(drag.id), phase: 'start' });
     return true;
   }
   /** Put the dragged element where the pointer is (relative to where it was pressed, both measured on the slide as drawn now). */
   function follow(e, d, final = false) {
     const p = drag && slidePt(e.clientX, e.clientY); if (!p) return;
+    if (drag.spin) { rotateTo(p, final && drag.shift !== undefined ? drag.shift : !!e.shiftKey); drag.last = { x: e.clientX, y: e.clientY }; return; } // (the release keeps what the last move showed, like Alt for a move)
     if (drag.hdl) { resizeTo(p, d); return; }
     const free = final && drag.free !== undefined ? drag.free : !!e.altKey; // (the release keeps what the last move showed: letting go of Alt a moment before the button must not make the element jump)
     drag.last = { x: e.clientX, y: e.clientY }; drag.free = free;
@@ -367,8 +403,12 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
    *  one); if that refuses it (a parent group that cannot be inverted, a frame outside the size limits) the drag counts as cancelled, so the drawn slide never shows a move or size the edit-state does not hold. */
   function finishDrag(keep) {
     if (!drag) return;
-    const dr = drag; drag = null;
-    if (dr.hdl) {
+    const dr = drag; drag = null; let rotated = null; // (Native N6-A: { rot, changed } for a kept rotation)
+    if (dr.spin) {
+      const deg = rots.get(dr.id);
+      if (keep && edits && edits.commitRotation && deg !== undefined) { const r = hist('Rotate', dr.id, () => edits.commitRotation(scene, dr.id, deg)); if (r.ok) rotated = { rot: deg, changed: !!r.changed }; else keep = false; } else if (keep) keep = false; // (no edit-state: nothing to keep a rotation in)
+      if (!keep) setRot(dr.id, dr.spin.from);
+    } else if (dr.hdl) {
       if (keep && edits && !hist('Resize', dr.id, () => edits.commitResize(scene, dr.id, sizes.get(dr.id) || null)).ok) keep = false; // no entry in `sizes` = back at the file size: that commit removes the record
       if (!keep) setSize(dr.id, dr.fromSize);
     } else {
@@ -381,7 +421,8 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     document.removeEventListener('keydown', onKey, true); document.removeEventListener('selectstart', blockSelect, true); window.removeEventListener('blur', onBlur);
     document.removeEventListener('keydown', onAlt, true); document.removeEventListener('keyup', onAlt, true);
     down = null;
-    if (dr.hdl) onResize?.({ id: dr.id, ...sizeInfo(dr.id), phase: keep ? 'end' : 'cancel' }); else onMove?.({ id: dr.id, ...offsetOf(dr.id), phase: keep ? 'end' : 'cancel' });
+    if (dr.spin) onRotate?.({ id: dr.id, rot: keep ? rotated.rot : dr.spin.from == null ? scene.byId.get(dr.id)?.world?.rot || 0 : dr.spin.from, phase: keep ? 'end' : 'cancel', changed: keep ? rotated.changed : false });
+    else if (dr.hdl) onResize?.({ id: dr.id, ...sizeInfo(dr.id), phase: keep ? 'end' : 'cancel' }); else onMove?.({ id: dr.id, ...offsetOf(dr.id), phase: keep ? 'end' : 'cancel' });
   }
 
   // ---- alignment & snap (Phase 3.2.7-F) ----
@@ -572,15 +613,16 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) { down = null; return; } // a second finger or a non-primary button is not a click
     down = { id: e.pointerId, x: e.clientX, y: e.clientY, type: typeOf(e) };
     // pressed on the element that is already selected (and visually on top there): this press may become a drag
-    const hd = selected ? handleAt(e.clientX, e.clientY, down.type) : null; // a handle of the selected element (they are transparent to input, so this is found by geometry): this press may become a resize
-    if (hd) { down.p0 = slidePt(e.clientX, e.clientY); down.grab = !!down.p0; if (down.grab) down.hdl = hd; }
+    const gr = selected ? grabAt(e.clientX, e.clientY, down.type) : null; const hd = gr && gr.hdl; // a handle of the selected element (they are transparent to input, so this is found by geometry): this press may become a resize (Native N6-A: or, on the rotation knob, a rotation)
+    if (gr && gr.spin) { down.p0 = slidePt(e.clientX, e.clientY); down.grab = !!down.p0; if (down.grab) down.spin = true; }
+    else if (hd) { down.p0 = slidePt(e.clientX, e.clientY); down.grab = !!down.p0; if (down.grab) down.hdl = hd; }
     else if (selected && pick(e.clientX, e.clientY, down.type) === selected) { down.p0 = slidePt(e.clientX, e.clientY); down.grab = !!down.p0; }
   };
   // a finger that starts on a handle resizes instead of scrolling the page (the handles are transparent to input and half of them lie outside the element, so touch-action cannot do this)
-  const onTouchStart = (e) => { if (!editing && selected != null && e.touches.length === 1 && e.cancelable && handleAt(e.touches[0].clientX, e.touches[0].clientY, 'touch')) e.preventDefault(); };
+  const onTouchStart = (e) => { if (!editing && selected != null && e.touches.length === 1 && e.cancelable && (handleAt(e.touches[0].clientX, e.touches[0].clientY, 'touch') || knobDist(e.touches[0].clientX, e.touches[0].clientY, 'touch') != null)) e.preventDefault(); };
   const onPointerMove = (e) => {
     const d = down;
-    if (!d) { if (e.pointerType !== 'touch' && selected != null && !drag && !editing) { const k = handleAt(e.clientX, e.clientY, typeOf(e)); setCursor(k ? cursorFor(k, rotOf(selected)) : ''); } return; } // no press: the resize cursor over a handle
+    if (!d) { if (e.pointerType !== 'touch' && selected != null && !drag && !editing) { const g = grabAt(e.clientX, e.clientY, typeOf(e)); setCursor(g && g.spin ? 'grab' : g ? cursorFor(g.hdl, rotOf(selected)) : ''); } return; } // no press: the resize cursor over a handle
     if (!d.grab || e.pointerId !== d.id) return;
     if (d.type === 'mouse' && !(e.buttons & 1)) { // the button was released where we could not see it (a dialog, another window): finish like a release instead of sticking to the pointer
       if (drag) finishDrag(true); down = null; return;
@@ -596,6 +638,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
       if (drag) { follow(e, d, true); finishDrag(true); return; } // a drag is never also a click
     }
     if (!d || e.pointerId !== d.id || Math.hypot(e.clientX - d.x, e.clientY - d.y) > TAP[d.type]) return; // moved: a drag or a text selection, not a click
+    if (d.spin) return; // (Native N6-A: a tap on the rotation knob changes nothing: the knob is not part of the element it turns)
     const id = pick(d.x, d.y, d.type); // what was under the pointer when it was pressed
     if (id) {
       select(id);
@@ -653,6 +696,19 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     offset(id) { return { ...offsetOf(id) }; },
     /** Put every moved and resized element of this slide back at its file frame, committed moves and resizes included (the explicit undo: there is nothing to undo in the scene). */
     reset() { endEdit('reset'); finishDrag(false); hist('Reset slide edits', null, () => { if (edits) { if (edits.discardStyle && edits.stylesForSlide) for (const m of edits.stylesForSlide(scene.part)) { edits.discardStyle(m.id); drawStyle(m.id); } let t = false; for (const m of edits.textsForSlide(scene.part)) { edits.discardText(m.id); handle.setText?.(m.id, scene.byId.get(m.id).text, false); t = true; } if (t) handle.fitText(); } for (const id of [...sizes.keys()]) { setSize(id, null); edits?.discardResize(id); } for (const id of [...offsets.keys()]) { setOffset(id, ZERO); edits?.discard(id); } }); },
+    /** Native N6-A: the angle the element is drawn at now, degrees clockwise (a rotation in progress counts). */
+    rotation(id) { return scene.byId.get(id) ? drawnRot(id) : null; },
+    /** Native N6-A: whether a rotation drag is in progress. */
+    get rotating() { return drag && drag.spin ? drag.id : null; },
+    /** Native N6-A: mirror the selected element about its centre ('h' left to right, 'v' top to bottom) and keep it as ONE step of the history. Returns the edit-state's { ok, edit, changed } or { ok: false, reason }; the host builds the scene again when it changed (onRotate with `flip`). */
+    flip(axis, id = selected) {
+      if (id == null || id !== selected) return { ok: false, reason: 'not-selected' };
+      if (!edits || !edits.commitFlip) return { ok: false, reason: 'no-edit-state' };
+      endEdit('api'); finishDrag(false);
+      const r = hist(axis === 'v' ? 'Flip vertical' : 'Flip horizontal', id, () => edits.commitFlip(scene, id, axis));
+      if (r.ok) onRotate?.({ id, rot: scene.byId.get(id)?.world?.rot || 0, phase: 'end', flip: axis, changed: !!r.changed });
+      return r;
+    },
     /** The size of an element as drawn, in slide points: { w, h } and { dw, dh } against the file ({ dw: 0, dh: 0 } when it has not been resized). With an `edits` option a completed resize is in the edit-state too. */
     size(id) { return sizeInfo(id); },
     /** Phase 3.2.7-F / Native N1: align the selected element (original or made in the preview) to the slide ('left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'): see alignSelected(). */
@@ -667,7 +723,7 @@ export function attachSelection(handle, scene, { onChange, onMove, onResize, onE
     /** The box (slide points: l, t, r, b, cx, cy, w, h) an element is drawn in now, or null. */
     box(id) { return boxAt(id); },
     dispose() {
-      disposed = true; endEdit('dispose'); finishDrag(false); guidesOff(); setCursor(''); for (const id of [...sizes.keys()]) setSize(id, null); for (const id of [...offsets.keys()]) setOffset(id, ZERO); // the preview goes off the drawn slide; committed moves and resizes stay in the edit-state and are drawn again by the next controller
+      disposed = true; endEdit('dispose'); finishDrag(false); guidesOff(); setCursor(''); for (const id of [...rots.keys()]) setRot(id, null); for (const id of [...sizes.keys()]) setSize(id, null); for (const id of [...offsets.keys()]) setOffset(id, ZERO); // the preview goes off the drawn slide; committed moves and resizes stay in the edit-state and are drawn again by the next controller
       root.removeEventListener('pointerdown', onDown); root.removeEventListener('touchstart', onTouchStart); root.removeEventListener('pointermove', onPointerMove); root.removeEventListener('pointerup', onUp); root.removeEventListener('pointercancel', onCancel);
       root.removeEventListener('lostpointercapture', onLost); root.removeEventListener('dragstart', onDragStart); root.removeEventListener('dblclick', onDblClick);
       if (selected != null) grabbable(selected, false);

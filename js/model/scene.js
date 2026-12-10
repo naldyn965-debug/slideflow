@@ -213,6 +213,10 @@ function walk(ctx, st, tree, parent, M, out) {
     if (parent) parent.childIds.push(e.id);
     st.byId.set(e.id, e);
     classify(e);
+    if (st.rotations && n !== 'grpSp' && e.xfrm) { // Native N6-A: the own rotation / flips the person gave this element in the preview replace the file's (the XML is never written: the file's values are kept in `xfrmFile`)
+      const rr = st.rotations.get(e.id);
+      if (rr) { e.xfrmFile = { rot: e.xfrm.rot || 0, flipH: !!e.xfrm.flipH, flipV: !!e.xfrm.flipV }; e.xfrm = { ...e.xfrm, rot: rr.rot || 0, flipH: !!rr.flipH, flipV: !!rr.flipV }; e.rotated = true; }
+    }
     if (n === 'grpSp') {
       let childM = M;
       if (e.xfrm) { place(e, M); childM = mul(M, groupMatrix(e.xfrm)); } else note(e, 'approximated', 'group has no transform; its children are drawn in the parent coordinate space');
@@ -264,9 +268,9 @@ function classify(e) {
 }
 
 // ---------- layers ----------
-function layerElements(ctx, part, doc, origin, rels, layoutDoc, masterDoc, z, added = null) {
+function layerElements(ctx, part, doc, origin, rels, layoutDoc, masterDoc, z, added = null, rotations = null) {
   const tree = desc(doc, 'spTree')[0];
-  const st = { part, origin, rendered: true, branch: null, rels, layoutDoc, masterDoc, ids: new Set(), byId: new Map(), unplaced: [], z, basePath: [] };
+  const st = { part, origin, rendered: true, branch: null, rels, layoutDoc, masterDoc, ids: new Set(), byId: new Map(), unplaced: [], z, basePath: [], rotations: rotations && rotations.length ? new Map(rotations.map((r) => [r.id, r])) : null };
   const out = [];
   if (tree) walk(null, st, tree, null, IDENTITY, out);
   if (added && added.length) { const n0 = out.length; walk(null, st, textBoxTree(doc, added), null, IDENTITY, out); const kinds = new Map(added.map((r) => [String(r.xmlId), r.kind || 'textbox'])); for (const e of out.slice(n0)) if (e.depth === 0) e.added = kinds.get(String(e.id).split('#').pop()) || 'textbox'; } // Phase 3.2.7-A: text boxes made in the preview, walked like the file's own shapes, on top of them
@@ -276,8 +280,9 @@ function layerElements(ctx, part, doc, origin, rels, layoutDoc, masterDoc, z, ad
 }
 
 /** Build the scene of one slide. `index` is the 0-based position in parsed.slides. `added` = the text boxes / shapes / icons made on it in the preview; `deleted` (Native N2) = the ids (or records with an `id`) of its ORIGINAL elements deleted in the preview:
- *  they stay in the scene (byId, elements, all: the XML is untouched and their ids stay taken) and are only flagged `deleted: true`, which the renderer, the selection and the reports honour. */
-export async function buildScene(parsed, index, { added = null, deleted = null } = {}) {
+ *  they stay in the scene (byId, elements, all: the XML is untouched and their ids stay taken) and are only flagged `deleted: true`, which the renderer, the selection and the reports honour.
+ *  `rotations` (Native N6-A) = the rotation records of the slide's elements (edit-state's rotationsFor): an element with a record is placed with the record's own rot / flipH / flipV instead of the file's (`e.xfrm`; the file's values stay in `e.xfrmFile`, `e.rotated` is true), so its `world`, its corners and everything drawn or hit-tested from them follow. The XML is untouched. */
+export async function buildScene(parsed, index, { added = null, deleted = null, rotations = null } = {}) {
   const ctx = await deckContext(parsed);
   const ps = parsed.slides[index];
   if (!ps) throw new RangeError(`No slide at index ${index}`);
@@ -302,7 +307,7 @@ export async function buildScene(parsed, index, { added = null, deleted = null }
     if (master?.doc && !hidesMasterShapes(layout?.doc)) layers.push(layerElements(ctx, master.path, master.doc, 'master', master.rels, null, null, z));
     if (layout?.doc) layers.push(layerElements(ctx, layout.path, layout.doc, 'layout', layout.rels, layout.doc, master?.doc || null, z));
   }
-  const slideLayer = layerElements(ctx, ps.part, doc, 'slide', rels, layout?.doc || null, master?.doc || null, z, added);
+  const slideLayer = layerElements(ctx, ps.part, doc, 'slide', rels, layout?.doc || null, master?.doc || null, z, added, rotations);
   layers.push(slideLayer);
 
   // background: the first <p:bg> found on slide -> layout -> master

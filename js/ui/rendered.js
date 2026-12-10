@@ -41,6 +41,9 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const addBtns = ADD.map(([kind, label]) => h('button', { type: 'button', class: `btn ${kind === 'textbox' ? 'sf-add-tb' : 'sf-add-sh'}`, 'data-act': kind === 'textbox' ? 'add-textbox' : 'add-shape', 'data-shape': kind, disabled: true, onclick: () => addElement(kind) }, label));
   const removeBtn = h('button', { type: 'button', class: 'btn sf-add-rm', 'data-act': 'remove-added', disabled: true, title: 'Remove the selected element (Delete). An element of the file is only removed in this preview: the file is not changed.', 'aria-keyshortcuts': 'Delete Backspace', onclick: () => removeSelected() }, 'Remove');
   const dupBtn = h('button', { type: 'button', class: 'btn sf-add-dup', 'data-act': 'duplicate-added', disabled: true, title: 'Duplicate the selected element (Ctrl+D, or Cmd+D on a Mac)', 'aria-keyshortcuts': 'Control+D Meta+D', onclick: () => duplicateSelected() }, 'Duplicate'); // Phase 3.2.7-D
+  const flipHBtn = h('button', { type: 'button', class: 'btn sf-flip-h', 'data-act': 'flip-h', disabled: true, title: 'Flip the selected element left to right about its centre (Native N6-A: any element of the file, a copy or an added one; the file is not changed)', onclick: () => flipSelected('h') }, 'Flip horizontal');
+  const flipVBtn = h('button', { type: 'button', class: 'btn sf-flip-v', 'data-act': 'flip-v', disabled: true, title: 'Flip the selected element top to bottom about its centre (Native N6-A)', onclick: () => flipSelected('v') }, 'Flip vertical');
+  const setXf = (scene, id) => { const ok = !!id && !!sel && edits.canRotate(scene, id); flipHBtn.disabled = !ok; flipVBtn.disabled = !ok; }; // Native N6-A: Flip works on what can be turned (not a group, a table or a chart)
   // Native N5: Undo / Redo of every change made in this preview (the edit-state's history: moves, resizes, text, style, add, duplicate, delete, order, align; the file's own elements and the added ones alike)
   const undoBtn = h('button', { type: 'button', class: 'btn sf-hist-undo', 'data-act': 'undo', disabled: true, title: 'Nothing to undo', 'aria-keyshortcuts': 'Control+Z Meta+Z', onclick: () => stepHistory('undo') }, 'Undo');
   const redoBtn = h('button', { type: 'button', class: 'btn sf-hist-redo', 'data-act': 'redo', disabled: true, title: 'Nothing to redo', 'aria-keyshortcuts': 'Control+Shift+Z Meta+Shift+Z Control+Y', onclick: () => stepHistory('redo') }, 'Redo');
@@ -52,11 +55,11 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
   const bar = styleBar({ edits }); // Phase 3.2.6-D: the style controls of the selected element (they call the controller's style(); the slide's notes are refreshed after every change)
   const el = h('div', { class: 'preview rendered', 'data-rendered': 'true' },
     film,
-    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, undoBtn, redoBtn, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Undo / Redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y) step back and forward through every change made in this preview. Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies the selected element, one of the file too (a picture in a wrapper group is copied with its wrapper). Remove (Delete) deletes any selected element, also one of the file (in this preview only: the file is not changed). Nothing is saved.')), bar.el, note, selNote, layers.el, align.el),
+    h('div', { class: 'stage-wrap' }, frame, h('div', { class: 'sf-add' }, ...addBtns, lib.button, lib.panel), h('div', { class: 'sf-add sf-add-sub' }, undoBtn, redoBtn, dupBtn, removeBtn, h('span', { class: 'sf-add-hint muted' }, 'Undo / Redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y) step back and forward through every change made in this preview. Adds a text box, a shape or an icon to this slide. Duplicate (Ctrl/Cmd+D) copies the selected element, one of the file too (a picture in a wrapper group is copied with its wrapper). Remove (Delete) deletes any selected element, also one of the file (in this preview only: the file is not changed). Nothing is saved.')), h('div', { class: 'sf-xform' }, flipHBtn, flipVBtn, h('span', { class: 'sf-add-hint muted' }, 'Rotate: drag the round handle above the selected element (Shift = 15° steps). Flip mirrors it about its centre. Preview only: nothing is saved.')), bar.el, note, selNote, layers.el, align.el),
     details);
 
   /** What a scene was built from besides the file (Native N2): the elements made on the slide and the ids of its original elements deleted in the preview. A scene whose signature is not this one is built again. */
-  const sigOf = (part) => JSON.stringify([edits.addedFor(part), edits.deletedFor(part).map((r) => r.id)]);
+  const sigOf = (part) => JSON.stringify([edits.addedFor(part), edits.deletedFor(part).map((r) => r.id), edits.rotationsFor(part)]); // (Native N6-A: a scene built before an element was turned or flipped is built again)
   const mark = (i, still = false) => [...film.children].forEach((li, k) => { const b = li.firstChild; b.setAttribute('aria-current', String(k === i)); if (k === i && visible && !still) b.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); });
 
   function describe(rep, fonts, scene) {
@@ -104,7 +107,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       await loadStyles();
       const part = parsed.slides[i].part; const sg = sigOf(part); // Phase 3.2.7-A: a scene built before the slide's text boxes changed is built again (Native N2: or before one of its original elements was deleted)
       let scene = scenes.get(i); if (scene && scene.addedSig !== sg) scene = null;
-      if (!scene) { scene = await buildScene(parsed, i, { added: edits.addedFor(part), deleted: edits.deletedFor(part) }); scene.addedSig = sg; scenes.set(i, scene); }
+      if (!scene) { scene = await buildScene(parsed, i, { added: edits.addedFor(part), deleted: edits.deletedFor(part), rotations: edits.rotationsFor(part) }); scene.addedSig = sg; scenes.set(i, scene); }
       if (my !== token) return;
       handle?.dispose(); ro?.disconnect();
       const holder = h('div', { class: 'sf-holder' });
@@ -126,9 +129,15 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       fit(); frame.style.removeProperty('min-height');
       if (typeof ResizeObserver !== 'undefined') { ro = new ResizeObserver(() => fit()); ro.observe(frame); }
       sel = attachSelection(handle, scene, {
-        onChange: (id) => { if (id) layerPick = null; const prev = picked && picked.slide === i ? picked.id : null; if (prev && prev !== id) emptyLeft(i, prev); picked = id ? { slide: i, id } : null; setActs(id); syncLayers(i, id); syncAlign(i, id); say(scene, id, id && sel ? sel.offset(id) : null, id && sel ? sel.size(id) : null); bar.sync(); },
+        onChange: (id) => { if (id) layerPick = null; const prev = picked && picked.slide === i ? picked.id : null; if (prev && prev !== id) emptyLeft(i, prev); picked = id ? { slide: i, id } : null; setActs(id); setXf(scene, id); syncLayers(i, id); syncAlign(i, id); say(scene, id, id && sel ? sel.offset(id) : null, id && sel ? sel.size(id) : null); bar.sync(); },
         onMove: (m) => { if (m.phase !== 'start') say(scene, m.id, m, sel ? sel.size(m.id) : null); }, // a completed move is committed to the temporary edit-state, which draws it again on every redraw of this slide
         onResize: (r) => { if (r.phase !== 'start') say(scene, r.id, sel ? sel.offset(r.id) : null, r); }, // a completed resize is committed to the temporary edit-state (3.2.4-B), which draws it again on every redraw of this slide
+        onRotate: (r) => { // Native N6-A: a rotation in progress is shown in the status line; a kept rotation (or a flip) is in the temporary edit-state, and the slide is drawn again from it (the scene is built with the record)
+          const deg = `${Math.round(r.rot * 10) / 10}°`;
+          if (r.phase === 'move') { selNote.textContent = `Rotating: ${deg}. Hold Shift for 15° steps; Esc cancels.`; return; }
+          if (r.phase === 'end' && r.changed) { pendingNote = r.flip ? `Flipped ${r.flip === 'v' ? 'vertically' : 'horizontally'} in the preview (kept while this deck is open; nothing is saved).` : `Rotated to ${deg} in the preview (kept while this deck is open; nothing is saved).`; draw(i); return; }
+          say(scene, r.id, sel ? sel.offset(r.id) : null, sel ? sel.size(r.id) : null);
+        },
         onEdit: (m) => { // Phase 3.2.5-A / B: text edit mode (a draft kept in the temporary edit-state on every exit but Escape; nothing is saved)
           const now = () => say(scene, sel ? sel.id : null, sel && sel.id ? sel.offset(sel.id) : null, sel && sel.id ? sel.size(sel.id) : null);
           if (m.phase === 'start') selNote.textContent = `Editing the text of ${kindOf(scene.byId.get(m.id))}${scene.byId.get(m.id)?.name ? ` “${scene.byId.get(m.id).name}”` : ''} in the preview. Esc cancels; a click outside keeps the change in memory (nothing is saved).${m.locked ? ` ${m.locked === 1 ? 'A paragraph that holds only a line break cannot' : 'Paragraphs that hold only line breaks cannot'} be typed into yet.` : ''}`;
@@ -139,7 +148,7 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
       });
       bar.bind({ sel, scene, onApplied: () => { if (my === token) refresh(); } });
       if (!(picked && sel.select(picked.id))) { picked = null; say(scene, null); } // drawn again (tab shown again): the same element stays selected
-      refresh(); addOff(false); setActs(sel.id); syncLayers(i, sel.id); syncAlign(i, sel.id);
+      refresh(); addOff(false); setActs(sel.id); setXf(scene, sel.id); syncLayers(i, sel.id); syncAlign(i, sel.id);
       if (pendingNote) { selNote.textContent = pendingNote; pendingNote = null; }
       if (autoEdit && sel.id === autoEdit) { const id = autoEdit; autoEdit = null; startEdit(my, sel, id, 0); } // a text box just made: its text is edited at once
     } catch (e) {
@@ -236,6 +245,12 @@ export function renderedPanel(parsed, { onPick, current = () => 0 } = {}) {
    * Phase 3.2.7-D / Native N4: duplicate the selected element, one the preview added or an ORIGINAL element of the file (a picture that sits alone in a wrapper group is copied with its wrapper; a group chosen on the Layers panel is copied as a
    * whole): the copy is made by edit-state (duplicateElement), drawn at once and selected; the original, the file and the scene stay as they are. A refusal changes nothing and the status line says why.
    */
+  /** Native N6-A: Flip horizontal / vertical on the selected element (one history step; the slide is drawn again by the controller's onRotate). */
+  function flipSelected(axis) {
+    if (!sel || !sel.id || !visible || !handle) return;
+    const r = sel.flip(axis);
+    if (!r.ok) refuse(`This element cannot be flipped: ${r.reason === 'not-rotatable' ? 'only shapes, pictures and lines can be turned or flipped' : r.reason}`);
+  }
   function duplicateSelected() {
     const scene = scenes.get(index);
     const id = (sel && sel.id) || (layerPick && layerPick.slide === index ? layerPick.id : null);

@@ -102,6 +102,8 @@ import { planDelete, referenceReport } from './native-delete.js';
 import { planMove, planDrop, layerTree, arrangeInfo, arrangeUnit, moveReport, stackZ, resolveOrder } from './native-layers.js';
 import { planDuplicate, buildClone, usedShapeIds } from './native-duplicate.js';
 import { createHistory } from './history.js';
+// (Native N6-A: rotation and flip maths, pure)
+import { ownForRotation, ownForFlip, sameOwn, roundDeg, drawn as drawnOf } from './transform.js';
 
 const E = 12700;
 const num = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -117,6 +119,11 @@ export function parentLinear(e) {
   return [M[0], M[1], M[2], M[3]];
 }
 
+/** Native N6-A: whether an element can be turned and flipped: a drawn, placed shape, picture or connector of the slide (an element of the file, a copy of one, or one made in the preview). Groups, alternate-content wrappers, tables, charts and other frames are not (PowerPoint does not rotate a table or a chart either). */
+export function isRotatable(e) {
+  return !!e && e.origin === 'slide' && !e.deleted && ['sp', 'pic', 'cxnSp'].includes(e.tag) && ['shape', 'image', 'line'].includes(e.kind) && !!e.world && !!e.xfrm;
+}
+
 /** A move in slide space (points) -> the same move in the element's parent coordinate space (EMU), or null when that space has no inverse (see the header). */
 export function toLocalDelta(e, dxPt, dyPt) {
   const L = parentLinear(e); if (!L) return null;
@@ -129,6 +136,7 @@ export function toLocalDelta(e, dxPt, dyPt) {
 }
 
 const copy = (r) => ({ ...r, slideDelta: { ...r.slideDelta }, localDelta: { ...r.localDelta }, origin: { ...r.origin }, position: { ...r.position } });
+const copyRo = (r) => ({ ...r, origin: { ...r.origin } });
 const copyRz = (r) => ({ ...r, slideFrame: { ...r.slideFrame }, scale: { ...r.scale }, origin: { ...r.origin }, extent: { ...r.extent }, localShift: { ...r.localShift }, position: { ...r.position } });
 const EPS = 1e-6; // points: float noise of a size that went through the pointer and back
 const copyAdded = (r) => ({ ...r, ...(r.paras ? { paras: r.paras.map((p) => ({ ...p })) } : {}), ...(r.vb ? { vb: [...r.vb] } : {}), ...(r.ids ? { ids: [...r.ids] } : {}), ...(r.rels ? { rels: r.rels.map((x) => ({ ...x })) } : {}) });
@@ -264,6 +272,7 @@ export function effectiveStyle(e, rec) {
 export function createEditState(opts = {}) {
   const moves = new Map(); // element id -> record
   const resizes = new Map(); // element id -> resize record (Phase 3.2.4-B)
+  const rotations = new Map(); // element id -> rotation / flip record (Native N6-A): the element's own rot / flipH / flipV after the edit, with the file's values (origin)
   const texts = new Map(); // element id -> text record (Phase 3.2.5-B)
   const styles = new Map(); // element id -> style record (Phase 3.2.6-A)
   const added = new Map(); // element id -> record of a new text box (Phase 3.2.7-A) or shape (3.2.7-B): { id, part, xmlId, kind, name, x, y, w, h (EMU), paras: [{ text, rtl }] (text boxes only) }; the element's own content, see js/model/textbox.js
@@ -297,8 +306,8 @@ export function createEditState(opts = {}) {
   const copyStack = (r) => ({ ...r, orig: [...r.orig], order: [...r.order] });
 
   // ---- Native N5: snapshots and the history (see the UNDO / REDO paragraph of the header) ----
-  const SLOTS = ['moves', 'resizes', 'texts', 'styles', 'added', 'deleted', 'stacks'];
-  const maps = { moves, resizes, texts, styles, added, deleted, stacks };
+  const SLOTS = ['moves', 'resizes', 'texts', 'styles', 'added', 'deleted', 'stacks', 'rotations'];
+  const maps = { moves, resizes, texts, styles, added, deleted, stacks, rotations };
   const frozen = new WeakSet();
   /** Freeze a record and everything inside it (once): a record that a snapshot holds can never be changed behind the history's back. */
   const seal = (o) => { if (o === null || typeof o !== 'object' || frozen.has(o)) return o; frozen.add(o); Object.freeze(o); for (const k of Object.keys(o)) seal(o[k]); return o; };
@@ -317,6 +326,28 @@ export function createEditState(opts = {}) {
     return true;
   };
   const history = createHistory({ capture, restore, same: sameSnap, ...(opts.historyLimit ? { limit: opts.historyLimit } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.coalesceMs != null ? { coalesceMs: opts.coalesceMs } : {}) });
+
+  // ---- Native N6-A: rotation helpers (the records themselves are in `rotations`) ----
+  const ownFile = (e) => (e.xfrmFile ? { ...e.xfrmFile } : { rot: e.xfrm.rot || 0, flipH: !!e.xfrm.flipH, flipV: !!e.xfrm.flipV }); // the element's own values in the FILE (a scene built with a record keeps them in xfrmFile)
+  const ownNow = (e) => { const r = rotations.get(e.id); return r ? { rot: r.rot, flipH: !!r.flipH, flipV: !!r.flipV } : ownFile(e); }; // ... and as they are NOW (the record decides, not whatever scene the caller holds)
+  /** The parent's linear part and the element's own size, or null when the parent cannot be inverted. */
+  const rotCtx = (e) => {
+    const L = parentLinear(e); if (!L) return null;
+    const [a, b, c, d] = L; const det = a * d - b * c; const n = Math.hypot(a, b) * Math.hypot(c, d);
+    if (!num(det) || !(n > 0) || Math.abs(det) <= 1e-12 * n) return null;
+    return { L, w: e.xfrm.w, h: e.xfrm.h };
+  };
+  /** Keep (or drop, when it is the file again: within 0.002 degree, which is as exact as a skewed parent's maths gets) the record for the own values `own`; null = the maths found no solution. */
+  const keepRotation = (scene, e, own) => {
+    if (!own) return { ok: false, reason: e.world && e.xfrm ? (rotCtx(e) ? 'unsolvable' : 'singular') : 'unplaced' };
+    const file = ownFile(e); const id = e.id;
+    if (sameOwn(own, file, 2e-3)) { const had = rotations.delete(id); if (had) version++; return { ok: true, edit: null, changed: had }; }
+    const rec = { id, part: e.part, slideIndex: scene.index, parentId: e.parentId || null, kind: e.kind, posSource: e.posSource, origin: file, rot: roundDeg(own.rot), flipH: !!own.flipH, flipV: !!own.flipV };
+    const old = rotations.get(id);
+    const same = !!old && sameOwn(old, rec) && sameOwn(old.origin, file);
+    if (!same) { rotations.set(id, rec); version++; }
+    return { ok: true, edit: copyRo(rotations.get(id)), changed: !same };
+  };
 
   const api = {
     /**
@@ -502,7 +533,44 @@ export function createEditState(opts = {}) {
     },
     /** A copy of the record of an element, or null. */
     get(id) { const r = moves.get(id); return r ? copy(r) : null; },
-    has(id) { return moves.has(id) || resizes.has(id) || texts.has(id) || styles.has(id) || deleted.has(id); },
+    // ---- Native N6-A: rotation and flip ----
+    /**
+     * Keep the COMPLETED rotation of one element: `deg` is the angle it is DRAWN at, in degrees clockwise (the angle of the frame the outline and the rotation handle follow), 0 to 360. The record holds what the file's own
+     * <a:xfrm rot> would need (`rot`, 0.001 degree), converted through the element's parents (a rotated, flipped or scaled group, any depth), with its own flips as they are and the file's values (`origin`). An angle that
+     * draws the element as the file does removes the record; `null` does too. Works for the elements of the file, copies of them and elements made in the preview alike. Returns { ok: true, edit, changed } (edit is null
+     * for no record) or { ok: false, reason }: 'not-rotatable' (a group, a table, a chart, a master / layout shape ...), 'deleted', 'invalid', 'unplaced', 'singular' (a parent space that cannot be inverted), 'unsolvable'.
+     * Nothing is changed on a refusal.
+     */
+    commitRotation(scene, id, deg) {
+      const e = scene?.byId?.get(id);
+      if (!isRotatable(e)) return { ok: false, reason: deleted.has(id) ? 'deleted' : 'not-rotatable' };
+      if (deleted.has(id)) return { ok: false, reason: 'deleted' };
+      if (deg !== null && !num(deg)) return { ok: false, reason: 'invalid' };
+      return keepRotation(scene, e, deg === null ? ownFile(e) : (() => { const c = rotCtx(e); return c ? ownForRotation(c.L, ownNow(e), c.w, c.h, deg) : null; })());
+    },
+    /**
+     * Mirror one element about its centre (Native N6-A): axis 'h' = left to right, 'v' = top to bottom, in SLIDE space (whatever the element's own rotation and its parents' are), like PowerPoint's Flip Horizontal /
+     * Vertical: the own flipH / flipV is toggled and the own rotation turned so the drawn result is the mirror image. Flipping twice is the file again (the record goes). Returns as commitRotation, plus 'bad-axis'.
+     */
+    commitFlip(scene, id, axis) {
+      const e = scene?.byId?.get(id);
+      if (axis !== 'h' && axis !== 'v') return { ok: false, reason: 'bad-axis' };
+      if (!isRotatable(e)) return { ok: false, reason: deleted.has(id) ? 'deleted' : 'not-rotatable' };
+      if (deleted.has(id)) return { ok: false, reason: 'deleted' };
+      const c = rotCtx(e);
+      return keepRotation(scene, e, c ? ownForFlip(c.L, ownNow(e), c.w, c.h, axis) : null);
+    },
+    /** Whether an element of `scene` can be rotated and flipped (see isRotatable; a deleted element cannot). */
+    canRotate(scene, id) { const e = scene?.byId?.get(id); return isRotatable(e) && !deleted.has(id); },
+    /** A copy of the rotation record of an element, or null. */
+    getRotation(id) { const r = rotations.get(id); return r ? copyRo(r) : null; },
+    hasRotation(id) { return rotations.has(id); },
+    /** Copies of the rotation records of one slide part, in the order they were made. */
+    rotationsFor(part) { return [...rotations.values()].filter((r) => r.part === part).map(copyRo); },
+    listRotations() { return [...rotations.values()].map(copyRo); },
+    /** Forget the rotation and flips of one element (it is drawn as the file has it again). */
+    discardRotation(id) { if (rotations.delete(id)) version++; },
+    has(id) { return moves.has(id) || resizes.has(id) || texts.has(id) || styles.has(id) || deleted.has(id) || rotations.has(id); },
     /** Copies of the records of one slide part (e.g. 'ppt/slides/slide1.xml'). */
     forSlide(part) { return [...moves.values()].filter((r) => r.part === part).map(copy); },
     /** Copies of every record, in the order the elements were first moved. */
@@ -545,6 +613,7 @@ export function createEditState(opts = {}) {
       const m = makeAdded(scene, r.kind, () => ({ x: Math.round(x + dx), y: Math.round(y + dy), w: Math.round(w), h: Math.round(h) }), (xmlId) => ({ name: `${label} ${xmlId - 1}`, ...own }));
       if (!m.ok) return m;
       const st = styles.get(id); if (st) styles.set(m.id, { ...copySt(st), id: m.id });
+      const ro = rotations.get(id); if (ro) rotations.set(m.id, { ...copyRo(ro), id: m.id }); // Native N6-A: the copy is turned / flipped like the original
       return { ok: true, id: m.id, box: m.box, from: id, offset: { dx, dy } };
     },
     /**
@@ -562,12 +631,14 @@ export function createEditState(opts = {}) {
       const u = scene.byId.get(plan.unit); const leaf = u.kind !== 'group';
       // the frame the unit has NOW (the file's, with its committed move and resize), in slide EMU
       let f;
-      if (!plan.nested) { const xf = u.xfrm; const fr = leaf ? this.frame(u.id) : null; f = { x: fr ? fr.x : xf.x, y: fr ? fr.y : xf.y, w: fr && fr.w != null ? fr.w : xf.w, h: fr && fr.h != null ? fr.h : xf.h, rot: xf.rot || 0 }; }
+      const ro = leaf ? rotations.get(u.id) : null; // Native N6-A: a turned / flipped element is copied turned / flipped (its record's own values are written into the copy's <a:xfrm>)
+      if (!plan.nested) { const xf = u.xfrm; const fr = leaf ? this.frame(u.id) : null; f = { x: fr ? fr.x : xf.x, y: fr ? fr.y : xf.y, w: fr && fr.w != null ? fr.w : xf.w, h: fr && fr.h != null ? fr.h : xf.h, rot: ro ? ro.rot : xf.rot || 0, ...(ro ? { flipH: ro.flipH, flipV: ro.flipV, attrs: true } : {}) }; }
       else { // inside another group: the frame it is drawn with at the slide's own level
         const W = u.world; const m = leaf ? moves.get(u.id) : null; const r = leaf ? resizes.get(u.id) : null;
         const cx = W.cx + E * ((m ? m.slideDelta.dx : 0) + (r ? r.slideFrame.tx : 0)); const cy = W.cy + E * ((m ? m.slideDelta.dy : 0) + (r ? r.slideFrame.ty : 0));
         const w = r ? r.slideFrame.w * E : W.w; const h = r ? r.slideFrame.h * E : W.h;
-        f = { x: cx - w / 2, y: cy - h / 2, w, h, rot: W.rot, flipH: W.flipX, flipV: false, attrs: true };
+        const L = ro ? parentLinear(u) : null; const dd = L ? drawnOf(L, ro, u.xfrm.w, u.xfrm.h) : null; // (with a record: the drawn rotation it gives, whatever scene the caller holds)
+        f = { x: cx - w / 2, y: cy - h / 2, w, h, rot: dd ? dd.rot : W.rot, flipH: dd ? dd.flipX : W.flipX, flipV: false, attrs: true };
       }
       // offset: 4% of the shorter side down and right, up and left instead when the frame (its rotated bounds) would leave the slide
       const t = (f.rot * Math.PI) / 180; const bw = Math.abs(f.w * Math.cos(t)) + Math.abs(f.h * Math.sin(t)); const bh = Math.abs(f.w * Math.sin(t)) + Math.abs(f.h * Math.cos(t));
@@ -593,6 +664,7 @@ export function createEditState(opts = {}) {
         if (old === u.id) continue;
         const mv = moves.get(old); if (mv) moves.set(nid, { ...copy(mv), id: nid, parentId: built.map.get(mv.parentId) || mv.parentId });
         const rz = resizes.get(old); if (rz) resizes.set(nid, { ...copyRz(rz), id: nid, parentId: built.map.get(rz.parentId) || rz.parentId });
+        const rr = rotations.get(old); if (rr) rotations.set(nid, { ...copyRo(rr), id: nid, parentId: built.map.get(rr.parentId) || rr.parentId }); // Native N6-A
       }
       for (const sr of [...stacks.values()]) { // the order of the children inside a copied group
         if (sr.part !== scene.part || sr.parentId == null || !built.map.has(sr.parentId)) continue;
@@ -717,10 +789,10 @@ export function createEditState(opts = {}) {
     },
     /** Delete a box with everything kept for it (its move, resize and style too). */
     removeAdded(id) {
-      const rec = added.get(id); if (!rec || !added.delete(id)) return false; moves.delete(id); resizes.delete(id); texts.delete(id); styles.delete(id);
+      const rec = added.get(id); if (!rec || !added.delete(id)) return false; moves.delete(id); resizes.delete(id); texts.delete(id); styles.delete(id); rotations.delete(id);
       if (rec.kind === CLONE_KIND) { // Native N4: everything kept for the shapes INSIDE a copy goes with it (their edits, deletions and the orders of the groups inside it)
         const inner = new Set((rec.ids || []).map((n) => `${rec.part}#${n}`));
-        for (const k of inner) { moves.delete(k); resizes.delete(k); texts.delete(k); styles.delete(k); deleted.delete(k); }
+        for (const k of inner) { moves.delete(k); resizes.delete(k); texts.delete(k); styles.delete(k); rotations.delete(k); deleted.delete(k); }
         for (const r of [...stacks.values()]) if (r.part === rec.part && r.parentId != null && inner.has(r.parentId)) keepStack(r.part, r.slideIndex, r.parentId, r.orig, r.orig); // (its order becomes the file's order: the record goes, through the one place that writes them)
       }
       const sr = stacks.get(sk(rec.part, null)); // Native N3: it leaves the slide's record too, so an element made later with the same id goes on top, not into the place this one had
@@ -746,7 +818,7 @@ export function createEditState(opts = {}) {
         const e = scene.byId.get(x.id);
         const rec = { id: x.id, part: e.part, slideIndex: scene.index, xmlId: e.xmlId, tag: e.tag, kind: e.kind, name: e.name, parentId: e.parentId || null, role: x.role, cause: id };
         deleted.set(x.id, rec); made.push(rec.id);
-        moves.delete(x.id); resizes.delete(x.id); texts.delete(x.id); styles.delete(x.id);
+        moves.delete(x.id); resizes.delete(x.id); texts.delete(x.id); styles.delete(x.id); rotations.delete(x.id);
       }
       version++;
       return { ok: true, id, ids: made, records: made.map((k) => ({ ...deleted.get(k) })) };
@@ -761,11 +833,11 @@ export function createEditState(opts = {}) {
     /** What the file still says about the elements deleted on the slide of `scene`: { connectors, animations, rels } (see referenceReport). Read from the file's XML each time, so it is never out of date. */
     deletionReport(scene) { return referenceReport(scene, new Set([...deleted.values()].filter((r) => scene && r.part === scene.part).map((r) => r.id))); },
     /** Forget every edit of one element, its move, its resize, its text and its style (it is back at its file frame, text and style). */
-    discard(id) { const a = moves.delete(id); const b = resizes.delete(id); const c = texts.delete(id); const d = styles.delete(id); if (a || b || c || d) version++; },
+    discard(id) { const a = moves.delete(id); const b = resizes.delete(id); const c = texts.delete(id); const d = styles.delete(id); const f = rotations.delete(id); if (a || b || c || d || f) version++; },
     /** Forget every move, every resize, every text edit and every style edit, and every new text box (the deck is closing). */
-    clear() { if (moves.size || resizes.size || texts.size || styles.size || added.size || deleted.size || stacks.size) version++; moves.clear(); resizes.clear(); texts.clear(); styles.clear(); added.clear(); deleted.clear(); stacks.clear(); history.clear(); }, // (Native N5: the deck is closing, so its history goes with it; this is the one change that is not a step)
+    clear() { if (moves.size || resizes.size || texts.size || styles.size || added.size || deleted.size || stacks.size || rotations.size) version++; moves.clear(); resizes.clear(); texts.clear(); styles.clear(); added.clear(); deleted.clear(); stacks.clear(); rotations.clear(); history.clear(); }, // (Native N5: the deck is closing, so its history goes with it; this is the one change that is not a step)
     /** The number of elements that hold a committed move, a committed resize, a committed text edit, a committed style edit or a deletion (Native N2). */
-    get size() { return new Set([...moves.keys(), ...resizes.keys(), ...texts.keys(), ...styles.keys(), ...deleted.keys()]).size; },
+    get size() { return new Set([...moves.keys(), ...resizes.keys(), ...texts.keys(), ...styles.keys(), ...deleted.keys(), ...rotations.keys()]).size; },
     get version() { return version; },
   };
 
@@ -773,7 +845,7 @@ export function createEditState(opts = {}) {
   // deleteNative -> removeAdded, addTextBox -> addElement) is still one step. A call that changes nothing records nothing. The page and the controller wrap gestures of several calls in a run of their own (history.run).
   const WORDS = { front: 'Bring to front', back: 'Send to back', forward: 'Bring forward', backward: 'Send backward' };
   const TRACKED = {
-    commit: 'Move', commitResize: 'Resize', commitText: 'Edit text', commitStyle: (scene, id, patch) => styleLabel(patch),
+    commit: 'Move', commitResize: 'Resize', commitRotation: 'Rotate', commitFlip: (scene, id, axis) => (axis === 'v' ? 'Flip vertical' : 'Flip horizontal'), discardRotation: 'Reset rotation', commitText: 'Edit text', commitStyle: (scene, id, patch) => styleLabel(patch),
     discardText: 'Reset text', discardStyle: 'Reset style', discardResize: 'Reset size', discard: 'Reset element',
     addElement: (scene, kind) => (kind === 'textbox' ? 'Add text box' : 'Add shape'), addTextBox: 'Add text box', addIcon: 'Add icon',
     duplicateAdded: 'Duplicate', duplicateElement: 'Duplicate', duplicateNative: 'Duplicate',
