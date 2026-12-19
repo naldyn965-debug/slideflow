@@ -3,7 +3,8 @@
 // Text style resolution reuses the Phase 2 helpers exported from design.js (runStyle, alignOf, phShape...), so a run here has the same size, font and
 // colour the design analysis reports. Anything simplified is recorded with note(): the element becomes `approximated`, with the reason.
 import { kid, kids, desc, readXml, readRels } from '../pptx/parser.js';
-import { runStyle, alignOf, RTL } from '../pptx/design.js';
+import { runStyle, alignOf } from '../pptx/resolver.js';
+import { RTL } from '../pptx/util.js';
 import { note, relsOf, deckContext, phSources } from './scene.js';
 
 const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main';

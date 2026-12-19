@@ -8,7 +8,22 @@
     "start": "python3 -m http.server 8765",
     "fixtures": "python3 tests/make_fixtures.py && python3 tests/make_fixtures_p2.py && python3 tests/make_fixture_p21.py && python3 tests/make_fixture_p22.py && python3 tests/make_fixture_p23.py && python3 tests/make_fixture_p25.py && python3 tests/make_fixture_p25s3.py",
     "test": "node tests/e2e.mjs",
-    "test:analysis": "node tests/analysis.mjs"
+    "test:analysis": "node tests/analysis.mjs",
+    "test:e0": "node tests/e0-foundation.mjs",
+    "e0:boundary": "node tools/e0-protected-check.mjs",
+    "e0:affected": "node tools/e0-affected-suites.mjs",
+    "test:e1": "node tests/e1-identity.mjs",
+    "e1:boundary": "node tools/e1-boundary-check.mjs",
+    "e1:differential": "node tools/e1-differential.mjs",
+    "e1:verify": "node tools/e1-verify.mjs",
+    "test:e2": "node tests/e2-commands.mjs",
+    "e2:boundary": "node tools/e2-boundary-check.mjs",
+    "e2:mutations": "node tools/e2-mutations.mjs",
+    "e2:verify": "node tools/e2-verify.mjs",
+    "test:e3": "node tests/e3-writer.mjs",
+    "e3:boundary": "node tools/e3-boundary-check.mjs",
+    "e3:mutations": "node tools/e3-mutations.mjs",
+    "e3:verify": "node tools/e3-verify.mjs"
   },
   "devDependencies": {
     "jsdom": "^31.0.1",

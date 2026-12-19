@@ -2,143 +2,22 @@
 // and the JSON "Design System". Read-only and rule-based: every number comes from the file's XML, every class from
 // stated rules with a confidence. Anything that cannot be resolved is reported in `limitations`, never guessed.
 import { kid, kids, desc, readXml, readRels, xfrmOf, intoGroup, placeholderOf, normType } from './parser.js';
+import { NS_R, DEFAULT_CLRMAP, RTL, EMPTY_THEME, CLASSES, median, pctile, r1, r2, sizeScale, sizeFloors, topKey, bump, tick, contrast, isNeutral, over } from './util.js';
+import { clrMapOf, hidesMasterShapes, colorOf, readTheme, fillOf, readBg, phShape, runStyle, alignOf } from './resolver.js';
+// Compatibility: every name design.js used to export is still exported from here (E0 moved the code to util.js and resolver.js).
+export { DEFAULT_CLRMAP, RTL, EMPTY_THEME, CLASSES, sizeScale, sizeFloors, contrast } from './util.js';
+export { clrMapOf, hidesMasterShapes, colorOf, readTheme, fillOf, readBg, phShape, fontName, runStyle, alignOf } from './resolver.js';
 
 // v2 (Phase 2.1): colour-map overrides, per-shape backdrops for contrast, bleed-aware margins, background-aware classification.
 // v3 (Phase 2.2): rotation-aware geometry, decorative bleed vs content overflow, text-density/picture-role/structure-aware slide types.
 // v4 (Phase 2.5 Step 3): the point floors (Enhance sizes, small-text, low-body-size, large-text contrast class) scale with the slide size; see sizeScale().
 export const DESIGN_VERSION = 4;
-const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const FOOTER = new Set(['dt', 'ftr', 'sldNum']);
-export const DEFAULT_CLRMAP = { bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2' };
-export const RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
-export const EMPTY_THEME = { name: null, part: null, colors: {}, fonts: {}, missing: true };
-const ALIGN = { l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'justify' };
-export const CLASSES = ['title', 'section', 'text', 'image', 'comparison', 'chart-table', 'closing', 'other'];
 
-// ---------- small utils ----------
-const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-const pctile = (a, p) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * (s.length - 1) + 0.5))]; };
-const r1 = (n) => (n == null ? null : Math.round(n * 10) / 10);
-const r2 = (n) => (n == null ? null : Math.round(n * 100) / 100);
-
-// ---------- size-adaptive floors (v4) ----------
-// Every point floor below is written for a 13.333 x 7.5 in (16:9, 12192000 x 6858000 EMU) slide. A slide of another size holds proportionally larger
-// or smaller text, so each floor is multiplied by one factor s (approved formula, Phase 2.5 Step 3):
-//   wr = slide width / 12192000     hr = slide height / 6858000
-//   s  = clamp(min(max(wr, hr), 1.2 * sqrt(wr * hr)), 0.25, 4)
-// max(wr, hr) follows the larger dimension; the second term (geometric mean of the two ratios) keeps an extreme aspect ratio (banner, portrait) from
-// scaling by its long side alone. Contrast ratios (4.5:1 / 3:1) and margins (% of the slide) are already size-independent and are NOT scaled.
-const REF_W = 12192000; const REF_H = 6858000;
-export function sizeScale(W, H) {
-  if (!(W > 0) || !(H > 0)) return 1; // the parser rejects such sizes; never divide by zero here
-  const wr = W / REF_W; const hr = H / REF_H;
-  return Math.min(4, Math.max(0.25, Math.min(Math.max(wr, hr), 1.2 * Math.sqrt(wr * hr))));
-}
-/** The floors in points for one slide size, rounded to 0.1 pt (the precision run sizes are kept at). At 16:9 / 4:3 widths they equal the v3 constants. */
-export function sizeFloors(W, H) {
-  const s = sizeScale(W, H); const f = (pt) => r1(pt * s);
-  return { scale: s, body: f(16), title: f(28), footer: f(12), small: f(12), lowBody: f(14), large: f(18), largeBold: f(14) };
-}
-const topKey = (map) => [...map.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-const bump = (map, k, v = 1) => map.set(k, (map.get(k) || 0) + v);
-const tick = () => new Promise((r) => setTimeout(r));
-
-// ---------- colour ----------
-const toRgb = (h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
-const toHex = (rgb) => rgb.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('').toUpperCase();
-function lumTransform(hex, mod, off) {
-  const [r, g, b] = toRgb(hex).map((v) => v / 255);
-  const max = Math.max(r, g, b); const min = Math.min(r, g, b); const d = max - min;
-  let l = (max + min) / 2; let s = 0; let h = 0;
-  if (d) {
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    h = (max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4) / 6;
-  }
-  l = Math.min(1, Math.max(0, l * mod + off));
-  if (!s) return toHex([l * 255, l * 255, l * 255]);
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s; const p = 2 * l - q;
-  const f = (t) => { t = (t + 1) % 1; return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p; };
-  return toHex([f(h + 1 / 3) * 255, f(h) * 255, f(h - 1 / 3) * 255]);
-}
-const relLum = (hex) => { const [r, g, b] = toRgb(hex).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-export const contrast = (a, b) => { const x = relLum(a); const y = relLum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-const isNeutral = (hex) => { const c = toRgb(hex); return Math.max(...c) - Math.min(...c) < 30; };
-/** `top` colour at `alpha` painted over `under` (both hex). */
-const over = (top, alpha, under) => (alpha == null || alpha >= 1 ? top : toHex(toRgb(top).map((v, k) => v * alpha + toRgb(under)[k] * (1 - alpha))));
-/** `<p:clrMapOvr><a:overrideClrMapping .../>` on a slide or layout. null = inherit (`masterClrMapping`). This is how PowerPoint stores dark background styles. */
-export function clrMapOf(doc) {
-  const o = doc && desc(doc, 'overrideClrMapping')[0];
-  if (!o) return null;
-  const m = {}; for (const a of o.attributes) m[a.name] = a.value;
-  return m;
-}
-export const hidesMasterShapes = (doc) => /^(0|false)$/.test(doc?.documentElement.getAttribute('showMasterSp') || '');
-
-/** First colour child of `holder` (solidFill, gradient stop, bgRef...). Applies lumMod/lumOff only. */
-export function colorOf(holder, cx) {
-  const c = holder && [...holder.children].find((e) => ['srgbClr', 'schemeClr', 'sysClr', 'prstClr'].includes(e.localName));
-  if (!c) return null;
-  let hex = null; let slot = null;
-  if (c.localName === 'srgbClr') hex = c.getAttribute('val');
-  else if (c.localName === 'sysClr') hex = c.getAttribute('lastClr') || (c.getAttribute('val') === 'window' ? 'FFFFFF' : '000000');
-  else if (c.localName === 'prstClr') hex = { black: '000000', white: 'FFFFFF' }[c.getAttribute('val')] || null;
-  else { const v = c.getAttribute('val'); if (v === 'phClr') return null; slot = cx.clrMap[v] || v; hex = cx.theme.colors[slot]; }
-  if (!/^[0-9a-f]{6}$/i.test(hex || '')) return null;
-  hex = hex.toUpperCase();
-  let mod = 1; let off = 0; let alpha = 1; const approx = [];
-  for (const m of c.children) {
-    if (m.localName === 'alpha') alpha = Math.min(1, Math.max(0, Number(m.getAttribute('val')) / 100000));
-    else if (m.localName === 'lumMod') mod = Number(m.getAttribute('val')) / 100000;
-    else if (m.localName === 'lumOff') off = Number(m.getAttribute('val')) / 100000;
-    else if (['tint', 'shade', 'satMod', 'hueMod'].includes(m.localName)) approx.push(m.localName);
-  }
-  if (mod !== 1 || off) hex = lumTransform(hex, mod, off);
-  return { hex, slot, alpha: alpha < 1 ? alpha : undefined, approx: approx.length ? approx : undefined };
-}
-
-// ---------- theme / master / layout ----------
-export async function readTheme(zip, rels) {
-  const rel = [...rels.values()].find((r) => r.kind === 'theme');
-  const doc = rel && (await readXml(zip, rel.target));
-  if (!doc) return { ...EMPTY_THEME };
-  const t = { name: doc.documentElement.getAttribute('name'), part: rel.target, colors: {}, fonts: {}, missing: false };
-  const cs = desc(doc, 'clrScheme')[0];
-  for (const el of cs ? cs.children : []) {
-    const c = el.firstElementChild;
-    const v = c && (c.localName === 'sysClr' ? c.getAttribute('lastClr') : c.getAttribute('val'));
-    if (/^[0-9a-f]{6}$/i.test(v || '')) t.colors[el.localName] = v.toUpperCase();
-  }
-  const fs = desc(doc, 'fontScheme')[0];
-  for (const [k, tag] of [['major', 'majorFont'], ['minor', 'minorFont']]) {
-    const f = kid(fs, tag);
-    t.fonts[k] = { latin: kid(f, 'latin')?.getAttribute('typeface') || null, ea: kid(f, 'ea')?.getAttribute('typeface') || null, cs: kid(f, 'cs')?.getAttribute('typeface') || null,
-      arab: kids(f, 'font').find((x) => x.getAttribute('script') === 'Arab')?.getAttribute('typeface') || null };
-  }
-  return t;
-}
-
-export function fillOf(holder, cx, rels, env) {
-  for (const el of holder ? holder.children : []) {
-    if (el.localName === 'solidFill') { const c = colorOf(el, cx); return { type: 'solid', hex: c?.hex || null, slot: c?.slot || null, alpha: c?.alpha, approx: c?.approx }; }
-    if (el.localName === 'gradFill') { const stops = desc(el, 'gs').map((g) => colorOf(g, cx)?.hex).filter(Boolean); return { type: 'gradient', stops: stops.slice(0, 4), hex: null }; }
-    if (el.localName === 'blipFill') { const b = desc(el, 'blip')[0]; const r = b && rels?.get(b.getAttributeNS(NS_R, 'embed')); return { type: 'image', target: r?.target || null }; }
-    if (el.localName === 'noFill') return { type: 'none' };
-  }
-  return null;
-}
-export function readBg(doc, cx, rels, env) {
-  const bg = kid(desc(doc, 'cSld')[0], 'bg');
-  if (!bg) return null;
-  const pr = kid(bg, 'bgPr');
-  if (pr) return fillOf(pr, cx, rels, env);
-  const ref = kid(bg, 'bgRef');
-  if (!ref) return null;
-  const c = colorOf(ref, cx);
-  return { type: 'themeRef', idx: Number(ref.getAttribute('idx')) || 0, hex: c?.hex || null, slot: c?.slot || null };
-}
 /** Colour a slide background reliably resolves to, or null when it can't be known (gradient, image, effect fills). */
 const bgHex = (bg) => (bg?.type === 'solid' ? bg.hex : bg?.type === 'themeRef' && bg.idx <= 1001 ? bg.hex : null);
 
+// ---------- theme / master / layout ----------
 export async function loadMaster(zip, path, env) {
   if (env.masters.has(path)) return env.masters.get(path);
   const doc = await readXml(zip, path);
@@ -190,45 +69,6 @@ function rotatedBox(b, deg) {
   const t = (((deg % 180) + 180) % 180 * Math.PI) / 180; const c = Math.abs(Math.cos(t)); const s = Math.abs(Math.sin(t));
   const w = b.w * c + b.h * s; const h = b.w * s + b.h * c;
   return { ...b, x: b.x + b.w / 2 - w / 2, y: b.y + b.h / 2 - h / 2, w, h };
-}
-export function phShape(ph, doc) {
-  if (!doc || !ph) return null;
-  for (const sp of desc(doc, 'sp')) {
-    const p = placeholderOf(sp);
-    if (p && (ph.idx && p.idx ? ph.idx === p.idx : normType(ph.type) === normType(p.type))) return sp;
-  }
-  return null;
-}
-
-// ---------- text style resolution ----------
-export function fontName(face, theme) {
-  const m = /^\+(mj|mn)-(lt|ea|cs)$/.exec(face || '');
-  if (!m) return face || null;
-  return theme.fonts[m[1] === 'mj' ? 'major' : 'minor']?.[{ lt: 'latin', ea: 'ea', cs: 'cs' }[m[2]]] || null;
-}
-export function runStyle(rPr, lvl, chain, env, rtl, scale, fontCol, shapeLayers) {
-  const layers = [rPr, ...chain.map((c) => kid(kids(c, `lvl${lvl}pPr`)[0], 'defRPr'))];
-  const pick = (f) => { for (let i = 0; i < layers.length; i++) { const v = layers[i] && f(layers[i]); if (v != null) return [v, i]; } return [null, -1]; };
-  const flag = (a) => (l) => (l.hasAttribute(a) ? /^(1|true)$/.test(l.getAttribute(a)) : null);
-  const [szRaw, szI] = pick((l) => l.getAttribute('sz'));
-  const [b] = pick(flag('b'));
-  const [i] = pick(flag('i'));
-  const [face] = pick((l) => kid(l, rtl ? 'cs' : 'latin')?.getAttribute('typeface') || null);
-  // Colour precedence: run, shape list style, then the shape's <p:style><a:fontRef> colour (white text on dark autoshapes), then layout/master/defaults.
-  let col = null;
-  for (let k = 0; k < layers.length && !col; k++) {
-    if (k === 1 + shapeLayers && fontCol) col = fontCol;
-    else { const f = layers[k] && kid(layers[k], 'solidFill'); col = f ? colorOf(f, env.cx) : null; }
-  }
-  if (!col && fontCol && layers.length <= 1 + shapeLayers) col = fontCol;
-  const theme = env.cx.theme;
-  const font = fontName(face, theme) || (rtl ? theme.fonts.minor?.cs || theme.fonts.minor?.arab : null) || theme.fonts.minor?.latin || null;
-  const auto = col || colorOf({ children: [{ localName: 'schemeClr', getAttribute: () => 'tx1', children: [] }] }, env.cx);
-  return { sz: szRaw ? r1((Number(szRaw) / 100) * scale) : 18, src: szI === 0 ? 'explicit' : szI > 0 ? 'inherited' : 'default', b: !!b, i: !!i, font, hex: auto?.hex || null, alpha: auto?.alpha, slot: col ? col.slot : 'tx1', approx: auto?.approx };
-}
-export function alignOf(pPr, lvl, chain) {
-  const a = pPr?.getAttribute('algn') || chain.map((c) => kids(c, `lvl${lvl}pPr`)[0]?.getAttribute('algn')).find(Boolean) || 'l';
-  return ALIGN[a] || 'left';
 }
 
 function readText(el, ph, lay, mas, env) {

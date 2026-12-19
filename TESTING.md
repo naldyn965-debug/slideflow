@@ -521,3 +521,44 @@ Result on the N6-A tree: rotation-flip 481 passed, 0 failed. Affected existing s
 
 Mutations of the new code (copy of the tree, `rotation-flip.mjs`): scene ignores records, slot missing from the snapshot, copy of an added element loses the record, flip on the wrong axis, copy of an original not written with the turn, deletion keeps the record, no refinement of the solution, Shift snapping off, scene signature without rotations, a tap on the knob changes the selection: all killed. One equivalent mutation survived on its own (the orientation sign in `solveRot`: the refinement step finds it anyway); with the refinement removed as well it is killed.
 
+## E0: foundation
+What it is: `docs/PHASE-E0-FOUNDATION.md`. `util.js` and `resolver.js` extracted from `design.js` (moved unchanged, re-exported), import lines of `scene.js` / `resolve.js`, ADR-1/2/3/8 in `docs/adr/`.
+
+Run: `node tests/e0-foundation.mjs` (needs jsdom for part D; `FOOD_PPTX=...` adds the FOOD deck), `node tools/e0-protected-check.mjs`, `node tools/e0-affected-suites.mjs <changed js files>`.
+
+Results in the authoring sandbox (no Chromium, no jsdom; part D ran on a small stand-in DOM built on the `sax` parser, not on jsdom): e0-foundation 113 passed, 0 failed with the FOOD deck; without any DOM 43 passed, 0 failed and part D SKIPPED. Boundary check: 238 N6-A files compared, 0 violations. The analysis of 54 decks (53 fixtures and real files plus FOOD) is identical before and after; 7 deliberately broken decks are rejected identically.
+
+Not run in the sandbox: all 18 existing suites on the E0 tree (the selector names 17 plus `layers-touch`), `analysis` on jsdom, and the E0 test's part D on jsdom. Run them with the commands above before relying on E0; the recorded counts of N6-A are the reference.
+
+## E1: identity and effective state
+What it is: `docs/PHASE-E1-IDENTITY-EFFECTIVE-STATE.md`. New `js/model/identity.js` (id ledger, manifest) and `js/model/effective.js` (effective document state); `edit-state.js` issues ids through the ledger.
+
+Run everything in one command: `FOOD_PPTX=... E0_TREE=... node tools/e1-verify.mjs` (see the header of that file). Or one by one: `node tests/e1-identity.mjs` (`FOOD_PPTX=...` adds the FOOD deck; parts C and D need jsdom), `node tools/e1-boundary-check.mjs`, `node tools/e1-differential.mjs <E0 tree> <E1 tree>`, and in a browser setup the suites named by `node tools/e0-affected-suites.mjs js/model/edit-state.js js/model/identity.js js/model/effective.js`.
+
+Results in the authoring sandbox (no Chromium, no jsdom; the DOM parts ran on a stand-in DOM built on the `sax` parser, not on jsdom): e1-identity 124 passed, 0 failed with the FOOD deck; 73 passed and parts C and D SKIPPED without a DOM. e0-foundation still 113 passed (43 without a DOM). E1 boundary gate: 252 E0 files compared, 0 violations. Differential against the E0 tree: 600 seeded runs, 13,975 identical steps, 0 unexplained differences, 0 ids made twice.
+
+Intended change: one line of `tests/native-layers.mjs` (an id is not reissued after a removal). Not run: the 17 existing browser suites on this tree, `analysis` on jsdom, the mutation catalogs (the removed-scrub mutant of `mutations-N3` is still killed by the `!hasStack` check, by reading, not by running).
+
+## E2: commands and patches
+What it is: `docs/PHASE-E2-COMMANDS-PATCHES.md`. New `js/model/patch.js`, `command-registry.js`, `command-set.js`, `commands.js`; two new methods in `edit-state.js` (`contentSnapshot`, `applyContent`).
+
+Run everything in one command: `FOOD_PPTX=... node tools/e2-verify.mjs` (`E2_MUTATIONS=1` adds the mutation run). Or one by one: `node tests/e2-commands.mjs` (331 checks; parts A to E need no DOM and no browser, 129 checks; part F runs the real decks in headless Chromium and needs Playwright: `SF_NOBROWSER=1` skips it on purpose), `node tools/e2-boundary-check.mjs`, `node tools/e1-boundary-check.mjs` (still 0 violations on this tree), `node tools/e2-mutations.mjs` (38 mutants, about 5 minutes), and the existing suites as before.
+
+What the E2 test proves, in short: a patch holds the exact before / after records and the order of every slot; applying, inverting and replaying are the same operation (500 random content pairs); a refused or throwing command changes nothing; undo / redo reproduce the content, the id ledger and the E1 effective signature exactly; a journal replays to the same content, ledger and effective state using patches only (no command runs, no registry needed); a changed, reordered, dropped or forged journal is refused; the original package parts and the parsed documents are byte-identical after commands, undo, redo and replays; unsupported OOXML stays; every command is one N5 step.
+
+
+Three existing tests changed in E2, each in lines marked `// E2` (the gate allows exactly that): `tests/undo-redo.mjs` (2 assertions), `tests/elements.mjs` (1), `tests/native-delete.mjs` (1). They were already failing on the E1 tree because they pin source that E1 / N6-A changed on purpose (see "Existing tests that were already failing" in `docs/PHASE-E2-COMMANDS-PATCHES.md`). Results of the 17 existing browser suites on the E2 tree, real headless Chromium: e2e 108, render 699, selection 1297, undo-redo 583, rotation-flip 481, align 263, elements 189, duplicate-delete 176, native-duplicate 150, native-layers 283, manual-layers 171, layers 147, native-delete 140, layers-drag 90, native-layers-images 88, native-layers-wrapped 61, layers-touch 34: every one at its recorded count, 0 failed.
+
+## E3: writer and validation
+What it is: `docs/PHASE-E3-WRITER-VALIDATION.md`. New `js/export/` (xml, ops, package, writer, validate, safe); no existing source file changed.
+
+Run everything in one command: `FOOD_PPTX=... node tools/e3-verify.mjs` (`E3_MUTATIONS=1` adds the mutation run, ~30 minutes on one core). Or one by one: `node tests/e3-writer.mjs` (359 checks; parts A to D need no DOM and
+no browser: 114; part E needs Playwright + Chromium: 244; `SF_NOBROWSER=1` skips it; `FOOD_PPTX=...` adds the FOOD deck to the random edits; `E3_SEEDS=n` sets the seeds per deck, default 3), `node tools/e3-boundary-check.mjs`,
+`node tools/e3-mutations.mjs` (85 mutants; `--only n`, `--from n --to m`, `--check` look-up only; expected: 79 killed, 0 survived, 6 documented equivalent).
+
+What the E3 test proves, in short: an export without edits has every entry of the package with exactly its bytes; each kind of edit writes only what its record says (checked on the XML, with the
+file's own spelling of untouched attributes kept); unsupported content, alternate content, relationships and media are preserved; every refusal produces no bytes and leaves the original and the edit-state unchanged;
+the validator finds each kind of damage; the exported file read back by the project's parser equals the effective scene of the edits (undo, redo and replay export byte-identical files); the version store
+survives a failure at every step. **Not tested:** opening the result in PowerPoint / Keynote / LibreOffice.
+
+No existing test changed in E3.

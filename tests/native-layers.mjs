@@ -402,7 +402,7 @@ section('the real modules in the page: every operation on the real scenes of the
       es.reorderElement(sc, X, 'back'); es.removeAdded(X);
       ck(!es.hasStack(PART[0]), 'removing the only element that was out of place leaves no record', es.stacksFor(PART[0]));
       sc = await build(0); es.reorderElement(sc, f(2), 'front'); const before = lvl(es, 0, null);
-      const Y = es.addElement(await build(0), 'rect'); ck(Y.id === X, 'setup: the new element has the id the removed one had', [Y.id, X]);
+      const Y = es.addElement(await build(0), 'rect'); ck(Y.id !== X && Number(Y.id.split('#')[1]) > Number(X.split('#')[1]), 'E1 (ids are never reused): the new element gets a NEW id, above the removed one\'s', [Y.id, X]);
       sc = await build(0, { added: es.addedFor(PART[0]) }); const zo = zorder(es, sc);
       ck(zo[zo.length - 1] === Y.id && check(es, sc) === null, 'the new element with the same id goes on TOP, not into the removed one\'s old place', { before, zo: zo.map(sh) });
       const e3 = createEditState(); const P = e3.addElement(s1, 'rect').id; const sP = await build(0, { added: e3.addedFor(PART[0]) }); e3.reorderElement(sP, P, 'back'); e3.reorderElement(sP, f(2), 'front');

@@ -3540,7 +3540,7 @@ section('Phase 3.2.6-A: style edit-state (text colour / size / font / bold / ita
   const src = (f) => readFileSync(path.join(ROOT, f), 'utf8');
   const es = src('js/model/edit-state.js');
   ok(!/\bdocument\b|\bwindow\b|\.style\.|setAttribute|innerHTML|import\(|fetch\(/.test(es.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')), 'edit-state.js stays pure data (no DOM, no CSSOM, no network) after 3.2.6-A');
-  ok(['js/render/text-edit.js', 'js/ui/rendered.js', 'js/model/resolve.js', 'js/model/scene.js', 'js/pptx/design.js'].every((f) => !/commitStyle|effectiveStyle|effectiveStyledText|stylesForSlide|discardStyle|hasStyle/.test(src(f))), 'text editor, UI and resolver do not use the style API (the renderer does since 3.2.6-B, the controller since 3.2.6-C)');
+  ok(['js/render/text-edit.js', 'js/ui/rendered.js', 'js/model/resolve.js', 'js/model/scene.js', 'js/pptx/design.js', 'js/pptx/resolver.js', 'js/pptx/util.js'].every((f) => !/commitStyle|effectiveStyle|effectiveStyledText|stylesForSlide|discardStyle|hasStyle/.test(src(f))), 'text editor, UI and resolver do not use the style API (the renderer does since 3.2.6-B, the controller since 3.2.6-C)');
   ok(/commitStyle|effectiveStyledText/.test(es) && !/exportPptx|writeXml|serialize|XMLSerializer|zip\.file/.test(es), 'no XML is written and nothing is exported by the style edit-state');
 }
 
@@ -3714,7 +3714,7 @@ section('Phase 3.2.6-B: the renderer draws style records (render.js only): colou
   const src = (f) => readFileSync(path.join(ROOT, f), 'utf8');
   const rn = src('js/render/render.js').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
   ok(!/setAttribute\(\s*['"]style['"]|createElement\(\s*['"]style['"]|\.cssText|insertAdjacentHTML|innerHTML\s*=/.test(rn), 'render.js writes no inline style attribute, no <style>, no cssText and no HTML string (CSP): styles go through the CSSOM and SVG attributes');
-  ok(['js/render/text-edit.js', 'js/ui/rendered.js', 'js/model/resolve.js', 'js/model/scene.js', 'js/model/edit-state.js', 'js/pptx/design.js'].every((f) => !/\bsetStyle\b/.test(src(f))), 'the text editor, UI, resolver, scene and edit-state do not call or define setStyle: only render.js defines it and (since 3.2.6-C) the controller calls it');
+  ok(['js/render/text-edit.js', 'js/ui/rendered.js', 'js/model/resolve.js', 'js/model/scene.js', 'js/model/edit-state.js', 'js/pptx/design.js', 'js/pptx/resolver.js', 'js/pptx/util.js'].every((f) => !/\bsetStyle\b/.test(src(f))), 'the text editor, UI, resolver, scene and edit-state do not call or define setStyle: only render.js defines it and (since 3.2.6-C) the controller calls it');
   ok(/from '\.\.\/model\/edit-state\.js'/.test(src('js/render/render.js')) && !/createEditState|commitStyle/.test(rn), 'the renderer imports only the pure functions effectiveText / effectiveStyle from the edit-state, it never holds or changes an edit-state');
 }
 
@@ -3891,7 +3891,7 @@ section('Phase 3.2.6-C: the controller connects style records and renderer (sele
   const ctl = code('js/render/selection.js');
   ok(/handle\.setStyle\(/.test(ctl) && /edits\.commitStyle\(/.test(ctl) && /edits\.discardStyle\(/.test(ctl) && /edits\.stylesForSlide\(/.test(ctl), 'the controller asks the edit-state (commitStyle, stylesForSlide, discardStyle, getStyle) and the renderer (handle.setStyle) and nothing else for styles');
   ok(!/effectiveStyle|effectiveStyledText|buildShapeSvg|createEditState/.test(ctl) && !/import[^;]*render\.js/.test(ctl), 'the controller decides neither what a record means nor how it is drawn: it does not apply a style itself, does not build SVG and does not import the renderer');
-  ok(['js/render/text-edit.js', 'js/ui/rendered.js', 'js/model/resolve.js', 'js/model/scene.js', 'js/model/edit-state.js', 'js/pptx/design.js'].every((f) => !/\bsetStyle\b/.test(src(f))) && !/\bsetStyle\b/.test(src('js/render/render.js').replace(/[\s\S]*async setStyle/, '').slice(100000)) && /async setStyle\(/.test(src('js/render/render.js')) && (src('js/render/render.js').match(/async setStyle\(/g) || []).length === 1, 'setStyle is defined once, in render.js, and called by the controller only: the text editor, the Rendered tab, the resolver, the scene, the edit-state and the design analysis do not mention it');
+  ok(['js/render/text-edit.js', 'js/ui/rendered.js', 'js/model/resolve.js', 'js/model/scene.js', 'js/model/edit-state.js', 'js/pptx/design.js', 'js/pptx/resolver.js', 'js/pptx/util.js'].every((f) => !/\bsetStyle\b/.test(src(f))) && !/\bsetStyle\b/.test(src('js/render/render.js').replace(/[\s\S]*async setStyle/, '').slice(100000)) && /async setStyle\(/.test(src('js/render/render.js')) && (src('js/render/render.js').match(/async setStyle\(/g) || []).length === 1, 'setStyle is defined once, in render.js, and called by the controller only: the text editor, the Rendered tab, the resolver, the scene, the edit-state and the design analysis do not mention it');
   ok(!/exportPptx|writeXml|serialize|XMLSerializer|zip\.file|localStorage|indexedDB|fetch\(/.test(ctl), 'the controller writes no XML, exports nothing and saves nothing');
 }
 

@@ -118,10 +118,14 @@ vendor/jszip.min.js   JSZip 3.10.1 (MIT), vendored; no CDN at runtime
 js/app.js             boot, shell, hash router
 js/config.js          Firebase config, limits
 js/store/             index.js contract, local.js (IndexedDB), firebase.js
-js/pptx/              parser.js, validate.js, design.js (Phase 2 analysis)
+js/pptx/              parser.js, validate.js, design.js (Phase 2 analysis), resolver.js + util.js (E0: shared resolution and helpers)
 js/ui/                modal, toast, states, upload flow, preview, design-panel
 js/views/             dashboard, templates, projects, project, signin
 firebase/             firestore.rules, storage.rules, cors.json
+docs/adr/             ADR-1, 2, 3, 8 (E0); js/model/identity.js + effective.js: id ledger, manifest, effective document state (E1);
+                      js/model/patch.js, command-registry.js, command-set.js, commands.js: commands, patches, journal, undo / redo, replay (E2);
+                      js/export/: PPTX writer, package validation, safe versions (E3, not wired into the UI)
+tools/                icon tools, E0 / E1 / E2 / E3 boundary gates, affected-suite selector, E1 differential check, E2 / E3 verification and mutation runners
 tests/                fixtures, make_fixture*.py generators (Phases 1 to 2.5), make_fixture_pptxgenjs.mjs, e2e.mjs, analysis.mjs, harness.mjs
 ```
 

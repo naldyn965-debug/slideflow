@@ -12,7 +12,9 @@
 //   opaque       not drawn from its content: a placeholder box stands in; the XML is untouched and the element can still be located
 import { kid, kids, desc, readXml, readRels, placeholderOf, normType } from '../pptx/parser.js';
 import { textBoxTree } from './textbox.js';
-import { loadMaster, loadLayout, phShape, clrMapOf, hidesMasterShapes, DEFAULT_CLRMAP, EMPTY_THEME } from '../pptx/design.js';
+import { phShape, clrMapOf, hidesMasterShapes } from '../pptx/resolver.js';
+import { DEFAULT_CLRMAP, EMPTY_THEME } from '../pptx/util.js';
+import { loadMaster, loadLayout } from '../pptx/design.js';
 
 const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const NS_GD = { table: 'http://schemas.openxmlformats.org/drawingml/2006/table', chart: 'http://schemas.openxmlformats.org/drawingml/2006/chart', diagram: 'http://schemas.openxmlformats.org/drawingml/2006/diagram', ole: 'http://schemas.openxmlformats.org/presentationml/2006/ole' };

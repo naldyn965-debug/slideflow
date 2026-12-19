@@ -101,6 +101,7 @@ import { validateIcon, iconFrame } from './icons.js';
 import { planDelete, referenceReport } from './native-delete.js';
 import { planMove, planDrop, layerTree, arrangeInfo, arrangeUnit, moveReport, stackZ, resolveOrder } from './native-layers.js';
 import { planDuplicate, buildClone, usedShapeIds } from './native-duplicate.js';
+import { createIdLedger, parseId } from './identity.js'; // (E1) the ledger of issued ids: a number is never issued twice, see js/model/identity.js
 import { createHistory } from './history.js';
 // (Native N6-A: rotation and flip maths, pure)
 import { ownForRotation, ownForFlip, sameOwn, roundDeg, drawn as drawnOf } from './transform.js';
@@ -278,13 +279,15 @@ export function createEditState(opts = {}) {
   const added = new Map(); // element id -> record of a new text box (Phase 3.2.7-A) or shape (3.2.7-B): { id, part, xmlId, kind, name, x, y, w, h (EMU), paras: [{ text, rtl }] (text boxes only) }; the element's own content, see js/model/textbox.js
   const deleted = new Map(); // element id -> record of an ORIGINAL element deleted in the preview (Native N2, see the header): { id, part, slideIndex, xmlId, tag, kind, name, parentId, role, cause }
   const stacks = new Map(); // level key -> record of a reordered level (Native N3, see the header): { key, part, slideIndex, parentId, orig, order }
+  const ledger = createIdLedger(opts.idLedger); // E1: every shape id and relationship id ever issued on this deck. NOT one of the SLOTS: Undo / Redo, removal and clear() never give a number back
   let version = 0; // counts every change of the content, so "nothing was written" is checkable
   /** The record of a new element on the slide of `scene` (shared by addElement and addIcon): a free xml id above every id of the slide and of the elements made on it, the frame from `frameOf(n)` (n = how many were made on this slide), and the fields from `extra(xmlId)` ({ name, ... }). */
   const makeAdded = (scene, kind, frameOf, extra) => {
     if (!scene || !scene.byId || !scene.part || !(scene.width > 0) || !(scene.height > 0)) return { ok: false, reason: 'no-slide' };
     const used = [...scene.byId.keys()].map((k) => Number(String(k).split('#').pop())).filter(Number.isFinite); // (every element the scene walked, those made earlier included)
     const mine = [...added.values()].filter((r) => r.part === scene.part);
-    const xmlId = Math.max(1, ...used, ...mine.map((r) => Number(r.xmlId)), ...mine.flatMap((r) => r.ids || [])) + 1; // (a copy of an original element holds several shapes: Native N4)
+    const xmlId = ledger.next(scene.part, Math.max(1, ...used, ...mine.map((r) => Number(r.xmlId)), ...mine.flatMap((r) => r.ids || []))); // (a copy of an original element holds several shapes: Native N4) E1: and above every id ever issued on the slide
+    ledger.issue(scene.part, xmlId);
     const rec = { id: `${scene.part}#${xmlId}`, part: scene.part, xmlId, kind, ...extra(xmlId), ...frameOf(mine.length) };
     added.set(rec.id, rec); version++;
     return { ok: true, id: rec.id, box: copyAdded(rec) };
@@ -649,15 +652,16 @@ export function createEditState(opts = {}) {
       const used = usedShapeIds(scene);
       const mine = [...added.values()].filter((r) => r.part === scene.part);
       for (const r of mine) { used.add(Number(r.xmlId)); for (const n of r.ids || []) used.add(n); }
-      const firstId = Math.max(1, ...used) + 1;
+      const firstId = ledger.next(scene.part, Math.max(1, ...used)); // (E1: and above every id ever issued on the slide)
       const taken = new Set(scene.rels && scene.rels.keys ? scene.rels.keys() : []); for (const r of mine) for (const x of r.rels || []) taken.add(x.rid);
-      let top = 0; for (const k of taken) { const m = /^rId(\d+)$/.exec(k); if (m) top = Math.max(top, Number(m[1])); }
+      let top = ledger.relHigh(scene.part); for (const k of taken) { const m = /^rId(\d+)$/.exec(k); if (m) top = Math.max(top, Number(m[1])); } // (E1: and above every relationship id ever issued on the slide)
       const label = u.kind === 'group' ? 'Group' : u.kind === 'image' ? 'Picture' : u.kind === 'line' ? 'Connector' : 'Shape';
       const name = `${String(u.name || '').replace(/\s*\d+$/, '').trim() || label} ${firstId - 1}`;
       let built; try { built = buildClone(scene, plan, { firstId, newRid: () => `rId${++top}`, frame: f, name }); } catch (err) { return { ok: false, reason: 'clone-failed' }; }
       const rec = { id: `${scene.part}#${built.ids[0]}`, part: scene.part, xmlId: built.ids[0], kind: CLONE_KIND, name, xml: built.xml, ids: built.ids, rels: built.rels, from: id };
       if (added.has(rec.id) || !built.rels.every((x) => !taken.has(x.rid))) return { ok: false, reason: 'clone-failed' };
       added.set(rec.id, rec); // nothing above changed anything: from here on the copy is committed
+      for (const n of built.ids) ledger.issue(scene.part, n); for (const x of built.rels) { const m = /^rId(\d+)$/.exec(x.rid); if (m) ledger.issueRel(scene.part, Number(m[1])); } // (E1)
       for (const [old, nid] of built.map) { // what was edited in the preview travels with the shapes (the unit's own move and resize are in its frame already)
         const tx = texts.get(old); if (tx) texts.set(nid, { ...copyTx(tx), id: nid });
         const st = styles.get(old); if (st) styles.set(nid, { ...copySt(st), id: nid });
@@ -839,6 +843,28 @@ export function createEditState(opts = {}) {
     /** The number of elements that hold a committed move, a committed resize, a committed text edit, a committed style edit or a deletion (Native N2). */
     get size() { return new Set([...moves.keys(), ...resizes.keys(), ...texts.keys(), ...styles.keys(), ...deleted.keys(), ...rotations.keys()]).size; },
     get version() { return version; },
+    /** E1: a copy of the ledger of issued ids ({ schema, shapes, rels }, see js/model/identity.js). It only ever grows. */
+    idLedger() { return ledger.snapshot(); },
+    /** E1: whether the id of an element (`part#12`) was ever issued on this deck by the preview (it may no longer exist: removed, undone, cleared). */
+    wasIssued(id) { const q = parseId(id); return !!(q && q.kind === 'xml' && q.suffix === '' && ledger.wasIssued(q.part, q.xmlId)); },
+    // E2: contentSnapshot() = the whole content as plain, ordered data: { moves: [[key, record], ...], resizes, texts, styles, added, deleted, stacks, rotations } (JSON copies, nothing shared with the edit-state). Reads only; js/model/patch.js diffs two of these into a patch.
+    contentSnapshot() { const o = {}; for (const k of SLOTS) o[k] = [...maps[k]].map(([id, r]) => [id, JSON.parse(JSON.stringify(r))]); return o; }, // E2
+    // E2: applyContent(slots, issued, label) puts the content of the NAMED slots to `slots` ({ slotName: [[key, record], ...] }: the complete list of each named slot, in its order; the other slots are not touched) and issues the numbers of `issued`
+    // E2: ({ shapes: { part: [n] }, rels: { part: [n] } } or null) to the id ledger (they are never given back). Everything is checked first: a bad argument changes nothing. ONE history step, named `label`. This is how a patch is applied
+    // E2: (js/model/commands.js); a record is stored as a plain copy, so what a patch holds is what the state holds. Returns { ok: true, slots: [names] } or { ok: false, reason: 'invalid' }.
+    applyContent(slots, issued, label) { // E2
+      const bad = { ok: false, reason: 'invalid' }; // E2
+      if (!slots || typeof slots !== 'object' || Array.isArray(slots)) return bad; // E2
+      const names = Object.keys(slots); // E2
+      for (const k of names) { const l = slots[k]; if (!SLOTS.includes(k) || !Array.isArray(l) || !l.every((x) => Array.isArray(x) && x.length === 2 && typeof x[0] === 'string' && x[1] && typeof x[1] === 'object' && !Array.isArray(x[1])) || new Set(l.map((x) => x[0])).size !== l.length) return bad; } // E2
+      if (issued != null) { if (typeof issued !== 'object' || Array.isArray(issued) || Array.isArray(issued.shapes) || Array.isArray(issued.rels)) return bad; try { createIdLedger({ schema: 1, shapes: issued.shapes || {}, rels: issued.rels || {} }); } catch { return bad; } } // E2 (checked on a throw-away ledger: nothing is issued unless every number is good)
+      history.run(typeof label === 'string' && label ? label : 'Apply patch', () => { // E2
+        for (const k of names) { const m = maps[k]; m.clear(); for (const [id, r] of slots[k]) m.set(id, JSON.parse(JSON.stringify(r))); } // E2
+        if (issued) { for (const [p, l] of Object.entries(issued.shapes || {})) for (const n of l) ledger.issue(p, n); for (const [p, l] of Object.entries(issued.rels || {})) for (const n of l) ledger.issueRel(p, n); } // E2
+        version++; // E2
+      }); // E2
+      return { ok: true, slots: names }; // E2
+    }, // E2
   };
 
   // Native N5: every method that changes the content is ONE history entry (or part of the entry of the run it is called in). The wrapper keeps `this`, so a method that calls another one (duplicateAdded -> duplicateNative,
